@@ -1,0 +1,17 @@
+plata
+Copyright (C) 2026 forria
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, version 3 of the License. See LICENSE
+for the full license text.
+
+Third-party material
+
+The HackerOne Hacker API data this server reads remains the property
+of HackerOne and the respective programs. The server consumes only
+publicly documented, key-authorized endpoints and redistributes none
+of it.
+
+Engagement log content and cached program data are user-owned local
+records; the license above covers the code, not your data.

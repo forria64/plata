@@ -1,0 +1,218 @@
+[
+  {
+    "name": "list_platforms_reports_live_probe",
+    "tool": "list_platforms",
+    "want": {"checked_at": "present", "count_platforms": 1}
+  },
+  {
+    "name": "list_programs_first_call_fetches",
+    "tool": "list_programs",
+    "platform": "h1",
+    "want": {"cached": false, "count": 3}
+  },
+  {
+    "name": "list_programs_second_call_serves_cache",
+    "tool": "list_programs",
+    "platform": "h1",
+    "want": {"cached": true, "count": 3, "fetched_at": "present"}
+  },
+  {
+    "name": "list_programs_query_filter",
+    "tool": "list_programs",
+    "platform": "h1",
+    "query": "beta",
+    "want": {"count": 1}
+  },
+  {
+    "name": "fetch_roe_first_call_fetches",
+    "tool": "fetch_roe",
+    "platform": "h1",
+    "handle": "alpha",
+    "want": {"cached": false, "handle": "alpha", "platform": "h1"}
+  },
+  {
+    "name": "fetch_roe_second_call_serves_cache",
+    "tool": "fetch_roe",
+    "platform": "h1",
+    "handle": "alpha",
+    "want": {"cached": true, "handle": "alpha"}
+  },
+  {
+    "name": "fetch_roe_unknown_program_refused",
+    "tool": "fetch_roe",
+    "platform": "h1",
+    "handle": "ghost",
+    "want": {"outcome_status": "refused", "outcome_reason": "unknown_program"}
+  },
+  {
+    "name": "append_log_assigns_first_entry_id",
+    "tool": "append_log",
+    "platform": "h1",
+    "handle": "alpha",
+    "phase": "recon",
+    "target": "https://example.com/",
+    "action": "opened the session",
+    "observed": "nothing yet",
+    "scope": "in-scope",
+    "want": {"id": 1, "program": "alpha", "platform": "h1"}
+  },
+  {
+    "name": "append_log_bad_phase_refused",
+    "tool": "append_log",
+    "platform": "h1",
+    "handle": "alpha",
+    "phase": "daydreaming",
+    "target": "https://example.com/",
+    "action": "y",
+    "observed": "z",
+    "scope": "in-scope",
+    "want": {"outcome_status": "refused", "outcome_reason": "invalid_vocabulary"}
+  },
+  {
+    "name": "append_log_bad_scope_refused",
+    "tool": "append_log",
+    "platform": "h1",
+    "handle": "alpha",
+    "phase": "recon",
+    "target": "https://example.com/",
+    "action": "y",
+    "observed": "z",
+    "scope": "everywhere",
+    "want": {"outcome_status": "refused", "outcome_reason": "invalid_vocabulary"}
+  },
+  {
+    "name": "append_log_missing_required_refused",
+    "tool": "append_log",
+    "platform": "h1",
+    "handle": "alpha",
+    "phase": "recon",
+    "target": "https://example.com/",
+    "action": "y",
+    "observed": "",
+    "scope": "in-scope",
+    "want": {"outcome_status": "refused", "outcome_reason": "invalid_input"}
+  },
+  {
+    "name": "append_log_unknown_program_refused",
+    "tool": "append_log",
+    "platform": "h1",
+    "handle": "ghost",
+    "phase": "recon",
+    "target": "https://example.com/",
+    "action": "y",
+    "observed": "z",
+    "scope": "in-scope",
+    "want": {"outcome_status": "refused", "outcome_reason": "unknown_program"}
+  },
+  {
+    "name": "read_logs_unknown_program_refused",
+    "tool": "read_logs",
+    "platform": "h1",
+    "handle": "ghost",
+    "want": {"outcome_status": "refused", "outcome_reason": "unknown_program"}
+  },
+  {
+    "name": "read_logs_empty_page",
+    "tool": "read_logs",
+    "platform": "h1",
+    "handle": "beta",
+    "want": {"count": 0, "next_cursor": null}
+  },
+  {
+    "name": "read_logs_after_append",
+    "tool": "read_logs",
+    "platform": "h1",
+    "handle": "alpha",
+    "want": {"count": 1}
+  },
+  {
+    "name": "read_logs_bad_order_refused",
+    "tool": "read_logs",
+    "platform": "h1",
+    "handle": "alpha",
+    "order": "sideways",
+    "want": {"outcome_status": "refused", "outcome_reason": "invalid_vocabulary"}
+  },
+  {
+    "name": "read_logs_unknown_platform_refused",
+    "tool": "read_logs",
+    "platform": "bugcrowd",
+    "handle": "alpha",
+    "want": {"outcome_status": "refused", "outcome_reason": "unknown_platform"}
+  },
+  {
+    "name": "clear_logs_without_confirm_refused",
+    "tool": "clear_logs",
+    "platform": "h1",
+    "handle": "alpha",
+    "want": {"outcome_status": "refused", "outcome_reason": "confirm_required"}
+  },
+  {
+    "name": "clear_logs_unknown_program_refused",
+    "tool": "clear_logs",
+    "platform": "h1",
+    "handle": "ghost",
+    "confirm": true,
+    "want": {"outcome_status": "refused", "outcome_reason": "unknown_program"}
+  },
+  {
+    "name": "clear_logs_program_reports_removed_count",
+    "tool": "clear_logs",
+    "platform": "h1",
+    "handle": "alpha",
+    "confirm": true,
+    "want": {"cleared": 1}
+  },
+  {
+    "name": "read_logs_alpha_empty_after_clear",
+    "tool": "read_logs",
+    "platform": "h1",
+    "handle": "alpha",
+    "want": {"count": 0, "next_cursor": null}
+  },
+  {
+    "name": "append_log_after_clear_restarts_ids",
+    "tool": "append_log",
+    "platform": "h1",
+    "handle": "alpha",
+    "phase": "recon",
+    "target": "https://example.com/",
+    "action": "first entry after the clear",
+    "observed": "the counter reset with the cleared rows",
+    "scope": "in-scope",
+    "want": {"id": 1}
+  },
+  {
+    "name": "append_log_beta_seeds_the_platform_clear",
+    "tool": "append_log",
+    "platform": "h1",
+    "handle": "beta",
+    "phase": "recon",
+    "target": "https://example.com/",
+    "action": "seeded for the platform-wide clear",
+    "observed": "one entry",
+    "scope": "in-scope",
+    "want": {"id": 1}
+  },
+  {
+    "name": "clear_logs_platform_clears_every_program",
+    "tool": "clear_logs",
+    "platform": "h1",
+    "confirm": true,
+    "want": {"cleared": 2}
+  },
+  {
+    "name": "read_logs_alpha_empty_after_platform_clear",
+    "tool": "read_logs",
+    "platform": "h1",
+    "handle": "alpha",
+    "want": {"count": 0, "next_cursor": null}
+  },
+  {
+    "name": "read_logs_beta_empty_after_platform_clear",
+    "tool": "read_logs",
+    "platform": "h1",
+    "handle": "beta",
+    "want": {"count": 0, "next_cursor": null}
+  }
+]

@@ -1,0 +1,15 @@
+# Binaries
+/plata
+
+# Test and coverage artifacts
+*.out
+*.test
+coverage.*
+
+# Go workspace and vendor
+vendor/
+
+# Editor and OS noise
+.idea/
+.vscode/
+*.swp

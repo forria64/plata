@@ -1,0 +1,56 @@
+# plata configuration.
+#
+# This file is binary-owned. The plata binary rewrites it at every
+# startup, so editing it is a waste of good paranoia: your changes will
+# be gone by dawn. To tune, drop a file in the same directory - anything
+# named *.toml that is not default.toml - and set the keys you want.
+# Later files win. The rest of this file's keys keep their defaults.
+# Unknown keys fail startup loudly, which is the machine's way of
+# telling you that you typed something it never agreed to.
+#
+# Platform credentials never live in this tree: they go into
+# ~/.config/plata/secrets.toml, one section per platform, chmod 600.
+
+[cache]
+
+# How long a cached program list or ROE document is served before the
+# next tool call refetches it from the platform API.
+ttl_hours = 24
+
+[list]
+
+# Default row cap for list_programs when the caller omits limit. The
+# JSON output always reports the untruncated match count.
+default_limit = 50
+
+[h1]
+
+# The platform participates in list_platforms and tool registration.
+# Set false to keep it listed (unprobed, detail "disabled") without
+# registering its tools.
+enabled = true
+
+# Per-request HTTP timeout.
+request_timeout_seconds = 30.0
+
+# page[size] for paginated endpoints. The API clamps this to 1-100.
+page_size = 100
+
+# Hard pagination ceiling. Hitting it without an empty page fails
+# loudly instead of truncating.
+max_pages = 200
+
+# Minimum interval between structured-scope requests; the endpoint is
+# rate limited to 50 per minute.
+scope_pace_seconds = 1.5
+
+# Disclosed-report digest cap inside an ROE document.
+hacktivity_digest_limit = 25
+
+[log]
+
+# read_logs default page size.
+default_page_size = 25
+
+# read_logs ceiling.
+max_page_size = 200

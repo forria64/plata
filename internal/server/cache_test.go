@@ -1,0 +1,165 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/forria/plata/internal/platforms"
+)
+
+// cacheHarness builds the cache against a temp store and a fake
+// platform with a controllable clock.
+type cacheHarness struct {
+	cache *Cache
+	fake  *fakePlatform
+}
+
+func newCacheHarness(t *testing.T) *cacheHarness {
+	h := newHarness(t)
+	return &cacheHarness{cache: h.cache, fake: h.fake}
+}
+
+// TestCacheFirstFetchThenServe pins the TTL contract end to end: the
+// first call fetches and reports cached=false, an immediate second call
+// serves cached=true with zero extra fetches, and a clock jump past the
+// TTL refetches.
+func TestCacheFirstFetchThenServe(t *testing.T) {
+	h := newCacheHarness(t)
+	ctx := context.Background()
+
+	first, err := h.cache.Programs(ctx, h.fake)
+	if err != nil {
+		t.Fatalf("first Programs: %v", err)
+	}
+	if first.Cached || len(first.Rows) != 3 {
+		t.Fatalf("first call wrong: cached=%v rows=%d", first.Cached, len(first.Rows))
+	}
+
+	second, err := h.cache.Programs(ctx, h.fake)
+	if err != nil {
+		t.Fatalf("second Programs: %v", err)
+	}
+	if !second.Cached {
+		t.Fatal("second call must serve the cache")
+	}
+	if h.fake.fetchCount() != 1 {
+		t.Fatalf("fetches = %d, want 1", h.fake.fetchCount())
+	}
+
+	h.cache.now = func() time.Time {
+		return time.Date(2026, 12, 11, 13, 0, 0, 0, time.UTC)
+	}
+	third, err := h.cache.Programs(ctx, h.fake)
+	if err != nil {
+		t.Fatalf("third Programs: %v", err)
+	}
+	if third.Cached {
+		t.Fatal("aged cache must refetch")
+	}
+	if h.fake.fetchCount() != 2 {
+		t.Fatalf("fetches = %d, want 2 after the TTL jump", h.fake.fetchCount())
+	}
+}
+
+// TestCacheFailedRefreshKeepsOldBatch pins the no-purge rule at the
+// cache layer: the failed fetch surfaces, then a recovered platform
+// refetches cleanly.
+func TestCacheFailedRefreshKeepsOldBatch(t *testing.T) {
+	h := newCacheHarness(t)
+	ctx := context.Background()
+
+	if _, err := h.cache.Programs(ctx, h.fake); err != nil {
+		t.Fatal(err)
+	}
+
+	// Age the batch past the TTL: a fresh cache never fetches, so the
+	// broken platform below would otherwise never be called.
+	h.cache.now = func() time.Time {
+		return time.Date(2026, 12, 11, 13, 0, 0, 0, time.UTC)
+	}
+	h.fake.programsErr = errFakeTransport
+	if _, err := h.cache.Programs(ctx, h.fake); !errors.Is(err, errFakeTransport) {
+		t.Fatalf("failed refresh must surface: %v", err)
+	}
+
+	h.fake.programsErr = nil
+	result, err := h.cache.Programs(ctx, h.fake)
+	if err != nil {
+		t.Fatalf("recovered refresh: %v", err)
+	}
+	if len(result.Rows) != 3 || result.Cached {
+		t.Fatalf("recovered refresh wrong: cached=%v rows=%d",
+			result.Cached, len(result.Rows))
+	}
+}
+
+// TestCacheStampedeSingleFetch pins the keyed-mutex rule: concurrent
+// calls against a stale cache produce exactly one fetch.
+func TestCacheStampedeSingleFetch(t *testing.T) {
+	h := newCacheHarness(t)
+	h.cache.now = func() time.Time {
+		return time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	}
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := h.cache.Programs(context.Background(), h.fake); err != nil {
+				t.Errorf("concurrent Programs: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if fetches := h.fake.fetchCount(); fetches != 1 {
+		t.Fatalf("concurrent calls fetched %d times, want 1", fetches)
+	}
+}
+
+// TestCacheROETTL pins the per-program ROE freshness: fresh serves, a
+// TTL jump refetches, and a different handle has its own entry.
+func TestCacheROETTL(t *testing.T) {
+	h := newCacheHarness(t)
+	ctx := context.Background()
+
+	first, err := h.cache.ROE(ctx, h.fake, "alpha")
+	if err != nil {
+		t.Fatalf("first ROE: %v", err)
+	}
+	if first.Cached || first.Row.Handle != "alpha" {
+		t.Fatalf("first ROE wrong: cached=%v", first.Cached)
+	}
+	second, err := h.cache.ROE(ctx, h.fake, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.Cached || h.fake.roeFetchCount("alpha") != 1 {
+		t.Fatalf("second ROE must serve the cache: cached=%v fetches=%d",
+			second.Cached, h.fake.roeFetchCount("alpha"))
+	}
+
+	h.cache.now = func() time.Time {
+		return time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	}
+	if _, err = h.cache.ROE(ctx, h.fake, "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if h.fake.roeFetchCount("alpha") != 2 {
+		t.Fatalf("aged ROE must refetch: %d", h.fake.roeFetchCount("alpha"))
+	}
+}
+
+// TestCacheROEUnknownProgramPassesThrough pins that the unknown-program
+// sentinel crosses the cache untouched: the refusal mapping is the
+// server layer's job.
+func TestCacheROEUnknownProgramPassesThrough(t *testing.T) {
+	h := newCacheHarness(t)
+	_, err := h.cache.ROE(context.Background(), h.fake, "ghost")
+	if !errors.Is(err, platforms.ErrUnknownProgram) {
+		t.Fatalf("unknown program must pass through: %v", err)
+	}
+}

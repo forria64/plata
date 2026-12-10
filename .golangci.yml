@@ -1,0 +1,60 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    - exhaustive
+    - gosec
+    - lll
+
+  settings:
+    lll:
+      # 120 matches the tool-signature convention used across this repo:
+      # handler and SDK signatures wrap there, and 80 would chase every
+      # refusal message string into noise.
+      line-length: 120
+    exhaustive:
+      default-signifies-exhaustive: true
+    errcheck:
+      # Deferred cleanup calls (Close, Rollback) are excluded; a
+      # failing close on read paths has no meaningful recovery.
+      exclude-functions:
+        - (*database/sql.Tx).Rollback
+        - (*database/sql.Rows).Close
+        - (*database/sql.DB).Close
+        - (*http.Response.Body).Close
+        - (net.Conn).Close
+
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - gosec
+      # G301 excluded for the config tree only: it holds no credentials
+      # (secrets live in the separate 0600 file) and no engagement data.
+      # The store's data and log directories are 0700 and pass gosec.
+      - path: internal/config/paths\.go
+        linters:
+          - gosec
+        text: 'G301'
+      # G306: the seeded base config template is not sensitive (secrets
+      # live in the separate 0600 file); 0644 matches the config tree.
+      - path: internal/config/paths\.go
+        linters:
+          - gosec
+        text: 'G306'
+      # G304: the secrets/config path comes from ResolvePaths (XDG base
+      # or PLATA_CONFIG), never from user input.
+      - path: internal/config/secrets\.go
+        linters:
+          - gosec
+        text: 'G304'
+
+formatters:
+  enable:
+    - gofmt

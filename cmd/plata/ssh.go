@@ -27,11 +27,12 @@ import (
 
 type tuiSSHService struct {
 	server *ssh.Server
-	svc    *query.Service
 	logger *slog.Logger
 }
 
-func newTUISSHService(boot *bootstrapped, logger *slog.Logger) (*tuiSSHService, error) {
+func newTUISSHService(
+	boot *bootstrapped, service *query.Service, logger *slog.Logger,
+) (*tuiSSHService, error) {
 	cfg := boot.cfg
 	keyPath, err := resolveHostKeyPath(boot.paths.DataDir, cfg.TUI.SSHHostKeyPath)
 	if err != nil {
@@ -41,14 +42,16 @@ func newTUISSHService(boot *bootstrapped, logger *slog.Logger) (*tuiSSHService, 
 	if err != nil {
 		return nil, err
 	}
-	service := newQueryService(boot)
 	opts := buildTUIOptions(cfg)
 	handler := func(session ssh.Session) (tea.Model, []tea.ProgramOption) {
 		sessionOpts := opts
+		sessionOpts.Context = session.Context()
 		if sessionPlainMode(session) {
-			sessionOpts.PlainMode = true
+			sessionOpts.IsPlain = true
 		}
-		return tui.NewModel(service, sessionOpts), nil
+		return tui.NewModel(service, sessionOpts), []tea.ProgramOption{
+			tea.WithContext(session.Context()),
+		}
 	}
 	server, err := wish.NewServer(
 		wish.WithAddress(cfg.TUI.SSHListen),
@@ -61,7 +64,7 @@ func newTUISSHService(boot *bootstrapped, logger *slog.Logger) (*tuiSSHService, 
 	if err != nil {
 		return nil, fmt.Errorf("creating SSH TUI server: %w", err)
 	}
-	return &tuiSSHService{server: server, svc: service, logger: logger}, nil
+	return &tuiSSHService{server: server, logger: logger}, nil
 }
 
 func (s *tuiSSHService) logWarn(message string, args ...any) {
@@ -75,11 +78,11 @@ func (s *tuiSSHService) run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("binding SSH TUI %s: %w", s.server.Addr, err)
 	}
-	if tcpAddr, ok := listener.Addr().(*net.TCPAddr); !ok || !tcpAddr.IP.IsLoopback() {
+	if err := validateLoopbackListener(listener); err != nil {
 		if closeErr := listener.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
 			s.logWarn("SSH TUI listener close", "error", closeErr)
 		}
-		return fmt.Errorf("SSH TUI listener %s is not loopback", listener.Addr())
+		return err
 	}
 	defer func() {
 		if closeErr := listener.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
@@ -141,6 +144,14 @@ func plainModeFromEnviron(environ []string) bool {
 	return false
 }
 
+func validateLoopbackListener(listener net.Listener) error {
+	tcpAddr, ok := listener.Addr().(*net.TCPAddr)
+	if !ok || !tcpAddr.IP.IsLoopback() {
+		return fmt.Errorf("SSH TUI listener %s is not loopback", listener.Addr())
+	}
+	return nil
+}
+
 func resolveHostKeyPath(dataDir, configured string) (string, error) {
 	cleaned, err := config.HostKeyPath(configured)
 	if err != nil {
@@ -153,9 +164,6 @@ func resolveHostKeyPath(dataDir, configured string) (string, error) {
 }
 
 func loadOrCreateHostKey(path string) ([]byte, error) {
-	if strings.ContainsRune(path, '$') {
-		return nil, fmt.Errorf("host key path must not contain '$': %q", path)
-	}
 	parent := filepath.Dir(path)
 	parentInfo, err := os.Lstat(parent)
 	if err != nil {

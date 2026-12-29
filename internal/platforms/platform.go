@@ -6,8 +6,8 @@
 // place concrete platforms are named.
 //
 // The platform types are pure API results. Caching, staleness, and
-// persistence live in the core (internal/server), so a platform file
-// never touches the store.
+// persistence live in the shared read layer (internal/query), so a
+// platform file never touches the store.
 package platforms
 
 import (
@@ -46,7 +46,7 @@ func (e *AuthError) Error() string {
 }
 
 // ValidateHandle reports whether the handle is safe as a URL path
-// segment and a database path component.
+// segment.
 func ValidateHandle(handle string) bool {
 	return handlePattern.MatchString(handle)
 }
@@ -98,8 +98,8 @@ type Health struct {
 // Platform is the vendor-neutral API seam. Implementations are
 // pure API callers: no caching, no store access.
 type Platform interface {
-	// Name is the platform identifier used in tool names and the
-	// database.
+	// Name is the platform identifier used in config, the database,
+	// and tool arguments.
 	Name() string
 	// DisplayName is the human-facing platform label.
 	DisplayName() string

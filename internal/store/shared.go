@@ -115,8 +115,9 @@ func (d *SharedDB) OldestProgramFetch(ctx context.Context, platform string) (str
 	return fetchedAt.String, nil
 }
 
-// dropLegacyROEColumns removes the retired hacktivity_json column from
-// pre-existing caches so new inserts match the current schema.
+// dropLegacyROEColumns is the version 1 to version 2 schema upgrade:
+// it removes the retired hacktivity_json column from pre-existing
+// caches so new inserts match the current schema.
 func dropLegacyROEColumns(ctx context.Context, db *sql.DB) error {
 	rows, err := db.QueryContext(ctx, `PRAGMA table_info(roe_cache)`)
 	if err != nil {
@@ -134,6 +135,10 @@ func dropLegacyROEColumns(ctx context.Context, db *sql.DB) error {
 		if name == "hacktivity_json" {
 			found = true
 		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("inspecting roe_cache: %w", err)
 	}
 	if err := rows.Close(); err != nil {
 		return fmt.Errorf("inspecting roe_cache: %w", err)

@@ -14,8 +14,8 @@ type Paths struct {
 	// SecretsPath is the separate credentials file next to the config
 	// tree; PLATA_CONFIG relocates it together with ConfigDir.
 	SecretsPath string
-	// DataDir holds the shared database and the per-program log
-	// databases. XDG-resolved, independent of the config override.
+	// DataDir holds the shared database. XDG-resolved, independent of
+	// the config override.
 	DataDir string
 }
 
@@ -60,8 +60,9 @@ func userDataDir() (string, error) {
 
 // Seed materializes the binary-owned default layer on disk,
 // unconditionally, every startup: the embedded config template into
-// <ConfigDir>/default.toml. Operator files, meaning anything else under
-// the config directory, are never touched.
+// <ConfigDir>/default.toml and the embedded theme into
+// <ConfigDir>/themes/default.toml. Operator files, meaning anything
+// else under the config and theme directories, are never touched.
 //
 // The write is atomic: the content lands in a temp file next to the
 // target, which is then renamed over it, so a concurrent reader never

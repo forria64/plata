@@ -24,43 +24,50 @@ func runRead[T any](
 	}
 }
 
-func loadPlatformsCmd(ctx context.Context, svc Service, gen uint64) tea.Cmd {
+func loadPlatformsCmd(ctx context.Context, service Service, generation uint64) tea.Cmd {
 	return runRead(ctx,
 		func(ctx context.Context) (query.PlatformList, error) {
-			return svc.Platforms(ctx)
+			return service.Platforms(ctx)
 		},
 		func(data query.PlatformList, err error) tea.Msg {
-			return platformsLoadedMsg{gen: gen, data: data, err: err, at: time.Now()}
+			return platformsLoadedMsg{
+				generation: generation, data: data, err: err, updatedAt: time.Now(),
+			}
 		},
 	)
 }
 
 func loadProgramsCmd(
-	ctx context.Context, svc Service, platform string, filters query.ProgramFilters, gen uint64,
+	ctx context.Context,
+	service Service,
+	platform string,
+	filters query.ProgramFilters,
+	generation uint64,
 ) tea.Cmd {
 	return runRead(ctx,
 		func(ctx context.Context) (query.ProgramList, error) {
-			return svc.Programs(ctx, platform, filters)
+			return service.Programs(ctx, platform, filters)
 		},
 		func(data query.ProgramList, err error) tea.Msg {
 			return programsLoadedMsg{
-				platform: platform, gen: gen, data: data, err: err, at: time.Now(),
+				platform: platform, generation: generation, data: data,
+				err: err, updatedAt: time.Now(),
 			}
 		},
 	)
 }
 
 func loadROECmd(
-	ctx context.Context, svc Service, platform, handle string, gen uint64,
+	ctx context.Context, service Service, platform, handle string, generation uint64,
 ) tea.Cmd {
 	return runRead(ctx,
 		func(ctx context.Context) (query.ROEView, error) {
-			return svc.ROE(ctx, platform, handle)
+			return service.ROE(ctx, platform, handle)
 		},
 		func(data query.ROEView, err error) tea.Msg {
 			return roeLoadedMsg{
-				platform: platform, handle: handle, gen: gen, data: data,
-				err: err, at: time.Now(),
+				platform: platform, handle: handle, generation: generation,
+				data: data, err: err, updatedAt: time.Now(),
 			}
 		},
 	)

@@ -46,18 +46,17 @@ func (s *Store) Dir() string { return s.dataDir }
 // cache), running its migrations first. Callers own Close.
 func (s *Store) OpenShared(ctx context.Context) (*SharedDB, error) {
 	path := filepath.Join(s.dataDir, "plata.db")
-	db, err := openMigrated(ctx, path, sharedSchemaSQL, sharedSchemaVersion)
+	db, err := openMigrated(ctx, path, sharedSchemaSQL, sharedSchemaVersion,
+		schemaUpgrade{version: 2, apply: dropLegacyROEColumns})
 	if err != nil {
-		return nil, err
-	}
-	if err := dropLegacyROEColumns(ctx, db); err != nil {
-		_ = db.Close()
 		return nil, err
 	}
 	return &SharedDB{db: db}, nil
 }
 
-func openMigrated(ctx context.Context, path, schemaSQL string, version int) (*sql.DB, error) {
+func openMigrated(
+	ctx context.Context, path, schemaSQL string, version int, upgrades ...schemaUpgrade,
+) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", dsn(path))
 	if err != nil {
 		return nil, fmt.Errorf("opening %s: %w", path, err)
@@ -66,7 +65,7 @@ func openMigrated(ctx context.Context, path, schemaSQL string, version int) (*sq
 		_ = db.Close()
 		return nil, fmt.Errorf("pinging %s: %w", path, err)
 	}
-	if err := migrate(ctx, db, schemaSQL, version); err != nil {
+	if err := migrate(ctx, db, schemaSQL, version, upgrades...); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrating %s: %w", path, err)
 	}

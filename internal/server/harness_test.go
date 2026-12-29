@@ -62,7 +62,7 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache := query.NewCache(st, cfg.Cache.TTLHours)
+	cache := query.NewCache(shared, cfg.Cache.TTLHours)
 	cache.Now = func() time.Time {
 		return time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	}

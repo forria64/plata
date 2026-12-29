@@ -386,3 +386,45 @@ func TestJSONOutputOnWire(t *testing.T) {
 		t.Fatalf("JSON payload missing platforms: %s", text.Text)
 	}
 }
+
+func TestListProgramsRejectsNegativeLimit(t *testing.T) {
+	h := newHarness(t)
+	res, _ := h.server.listPrograms(context.Background(), "h1",
+		listProgramsInput{Limit: -1})
+	outcome := decodeOutcome(t, res)
+	if outcome.Status != StatusRefused || outcome.Reason != ReasonInvalidInput {
+		t.Fatalf("outcome = %+v, want refused/invalid_input", outcome)
+	}
+}
+
+func TestDisabledPlatformRefusedAcrossReads(t *testing.T) {
+	h := newHarness(t)
+	h.server.Enabled["h1"] = false
+
+	res, _ := h.server.listPrograms(context.Background(), "h1", listProgramsInput{})
+	outcome := decodeOutcome(t, res)
+	if outcome.Status != StatusRefused || outcome.Reason != ReasonInvalidInput {
+		t.Fatalf("list_programs outcome = %+v, want refused/invalid_input", outcome)
+	}
+	res, _ = h.server.fetchROE(context.Background(), "h1", fetchROEInput{Handle: "alpha"})
+	outcome = decodeOutcome(t, res)
+	if outcome.Status != StatusRefused || outcome.Reason != ReasonInvalidInput {
+		t.Fatalf("fetch_roe outcome = %+v, want refused/invalid_input", outcome)
+	}
+	if h.fake.fetchCount() != 0 || h.fake.roeFetchCount("alpha") != 0 {
+		t.Fatalf("disabled platform must not fetch: programs=%d roe=%d",
+			h.fake.fetchCount(), h.fake.roeFetchCount("alpha"))
+	}
+}
+
+func TestStorageFailureReportedAsStorage(t *testing.T) {
+	h := newHarness(t)
+	if err := h.shared.Close(); err != nil {
+		t.Fatalf("close shared db: %v", err)
+	}
+	res, _ := h.server.listPrograms(context.Background(), "h1", listProgramsInput{})
+	outcome := decodeOutcome(t, res)
+	if outcome.Status != StatusFailed || outcome.Reason != ReasonStorage {
+		t.Fatalf("outcome = %+v, want failed/storage", outcome)
+	}
+}

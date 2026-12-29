@@ -85,16 +85,15 @@ func (s *ThemeStyle) UnmarshalTOML(value any) error {
 
 // ThemeColors holds one background mode's semantic style tokens.
 type ThemeColors struct {
-	Text       ThemeStyle            `toml:"text"`
-	Muted      ThemeStyle            `toml:"muted"`
-	Accent     ThemeStyle            `toml:"accent"`
-	Link       ThemeStyle            `toml:"link"`
-	Info       ThemeStyle            `toml:"info"`
-	Success    ThemeStyle            `toml:"success"`
-	Warning    ThemeStyle            `toml:"warning"`
-	Error      ThemeStyle            `toml:"error"`
-	Palette    []ThemeStyle          `toml:"palette"`
-	Categories map[string]ThemeStyle `toml:"categories"`
+	Text    ThemeStyle `toml:"text"`
+	Muted   ThemeStyle `toml:"muted"`
+	Accent  ThemeStyle `toml:"accent"`
+	Link    ThemeStyle `toml:"link"`
+	Meta    ThemeStyle `toml:"meta"`
+	Info    ThemeStyle `toml:"info"`
+	Success ThemeStyle `toml:"success"`
+	Warning ThemeStyle `toml:"warning"`
+	Error   ThemeStyle `toml:"error"`
 }
 
 // ThemeFile is one resolved TUI theme with both background modes.
@@ -113,10 +112,10 @@ func ThemesDir(configDir string) string {
 // DefaultTheme decodes and validates the embedded default theme.
 func DefaultTheme() (ThemeFile, error) {
 	var theme ThemeFile
-	if err := decodeThemeTOML(defaultThemeTOML, &theme, "embedded default theme"); err != nil {
+	if err := decodeThemeContent(defaultThemeTOML, "embedded default theme", &theme); err != nil {
 		return ThemeFile{}, err
 	}
-	if err := validateTheme(theme, "default"); err != nil {
+	if err := validateTheme(theme, "default", "embedded default theme"); err != nil {
 		return ThemeFile{}, err
 	}
 	return theme, nil
@@ -136,7 +135,7 @@ func LoadTheme(configDir, name string) (ThemeFile, error) {
 	defer func() { _ = root.Close() }()
 
 	var theme ThemeFile
-	if err := decodeThemeTOML(defaultThemeTOML, &theme, "embedded default theme"); err != nil {
+	if err := decodeThemeContent(defaultThemeTOML, "embedded default theme", &theme); err != nil {
 		return ThemeFile{}, err
 	}
 	baseName := name + ".toml"
@@ -151,6 +150,8 @@ func LoadTheme(configDir, name string) (ThemeFile, error) {
 	if err := decodeThemeContent(string(baseContent), basePath, &theme); err != nil {
 		return ThemeFile{}, err
 	}
+	sources := []string{basePath}
+
 	overlayDir := filepath.Join(themesDir, name)
 	overlayHandle, err := root.Open(name)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -183,26 +184,15 @@ func LoadTheme(configDir, name string) (ThemeFile, error) {
 		if err := decodeThemeContent(string(content), path, &theme); err != nil {
 			return ThemeFile{}, err
 		}
+		sources = append(sources, path)
 	}
-	if err := validateTheme(theme, name); err != nil {
+	if err := validateTheme(theme, name, strings.Join(sources, ", ")); err != nil {
 		return ThemeFile{}, err
 	}
 	return theme, nil
 }
 
-func decodeThemeTOML(content string, theme *ThemeFile, label string) error {
-	return decodeThemeContent(content, label, theme)
-}
-
 func decodeThemeContent(content, label string, theme *ThemeFile) error {
-	previous := map[string]map[string]ThemeStyle{
-		"light": cloneCategoryStyles(theme.Light.Categories),
-		"dark":  cloneCategoryStyles(theme.Dark.Categories),
-	}
-	var raw map[string]any
-	if _, err := toml.Decode(content, &raw); err != nil {
-		return fmt.Errorf("decoding %s: %w", label, err)
-	}
 	metadata, err := toml.Decode(content, theme)
 	if err != nil {
 		return fmt.Errorf("decoding %s: %w", label, err)
@@ -210,53 +200,7 @@ func decodeThemeContent(content, label string, theme *ThemeFile) error {
 	if err := strictThemeCheck(metadata); err != nil {
 		return fmt.Errorf("%s: %w", label, err)
 	}
-	mergeThemeCategoryStyles(theme, raw, previous)
 	return nil
-}
-
-func cloneCategoryStyles(in map[string]ThemeStyle) map[string]ThemeStyle {
-	out := make(map[string]ThemeStyle, len(in))
-	for name, style := range in {
-		out[name] = style
-	}
-	return out
-}
-
-func mergeThemeCategoryStyles(
-	theme *ThemeFile, raw map[string]any, previous map[string]map[string]ThemeStyle,
-) {
-	for _, mode := range []string{"light", "dark"} {
-		modeRaw, ok := raw[mode].(map[string]any)
-		if !ok {
-			continue
-		}
-		catsRaw, ok := modeRaw["categories"].(map[string]any)
-		if !ok {
-			continue
-		}
-		target := &theme.Light
-		if mode == "dark" {
-			target = &theme.Dark
-		}
-		for name, value := range catsRaw {
-			styleRaw, ok := value.(map[string]any)
-			if !ok {
-				continue
-			}
-			prior, ok := previous[mode][name]
-			if !ok {
-				continue
-			}
-			merged := prior
-			if err := merged.UnmarshalTOML(styleRaw); err != nil {
-				continue
-			}
-			if target.Categories == nil {
-				target.Categories = map[string]ThemeStyle{}
-			}
-			target.Categories[name] = merged
-		}
-	}
 }
 
 func strictThemeCheck(metadata toml.MetaData) error {
@@ -271,37 +215,23 @@ func strictThemeCheck(metadata toml.MetaData) error {
 	return fmt.Errorf("unknown theme keys: %s", strings.Join(keys, ", "))
 }
 
-func validateTheme(theme ThemeFile, name string) error {
+func validateTheme(theme ThemeFile, name, label string) error {
 	if theme.SchemaVersion != themeSchemaVersion {
-		return fmt.Errorf("theme schema_version must be %d, got %d",
-			themeSchemaVersion, theme.SchemaVersion)
+		return fmt.Errorf("%s: theme schema_version must be %d, got %d",
+			label, themeSchemaVersion, theme.SchemaVersion)
 	}
 	if theme.Name != name {
-		return fmt.Errorf("theme name %q does not match selected theme %q", theme.Name, name)
+		return fmt.Errorf("%s: theme name %q does not match selected theme %q",
+			label, theme.Name, name)
 	}
 	for mode, colors := range map[string]ThemeColors{"light": theme.Light, "dark": theme.Dark} {
 		for key, style := range map[string]ThemeStyle{
 			"text": colors.Text, "muted": colors.Muted, "accent": colors.Accent,
-			"link": colors.Link, "info": colors.Info, "success": colors.Success,
+			"link": colors.Link, "meta": colors.Meta,
+			"info": colors.Info, "success": colors.Success,
 			"warning": colors.Warning, "error": colors.Error,
 		} {
-			if err := validateThemeStyle(mode+"."+key, style, true); err != nil {
-				return err
-			}
-		}
-		if len(colors.Palette) == 0 {
-			return fmt.Errorf("theme %s.palette must not be empty", mode)
-		}
-		for i, style := range colors.Palette {
-			if err := validateThemeStyle(fmt.Sprintf("%s.palette[%d]", mode, i), style, true); err != nil {
-				return err
-			}
-		}
-		for name, style := range colors.Categories {
-			if strings.TrimSpace(name) == "" {
-				return fmt.Errorf("theme %s.categories has an empty name", mode)
-			}
-			if err := validateThemeStyle(fmt.Sprintf("%s.categories.%s", mode, name), style, true); err != nil {
+			if err := validateThemeStyle(label, mode+"."+key, style, true); err != nil {
 				return err
 			}
 		}
@@ -309,15 +239,15 @@ func validateTheme(theme ThemeFile, name string) error {
 	return nil
 }
 
-func validateThemeStyle(name string, style ThemeStyle, requireFg bool) error {
+func validateThemeStyle(label, name string, style ThemeStyle, requireFg bool) error {
 	if requireFg && style.Fg == "" {
-		return fmt.Errorf("theme %s.fg is required", name)
+		return fmt.Errorf("%s: theme %s.fg is required", label, name)
 	}
 	if style.Fg != "" && !themeColorPattern.MatchString(style.Fg) {
-		return fmt.Errorf("theme %s.fg must be #rgb or #rrggbb, got %q", name, style.Fg)
+		return fmt.Errorf("%s: theme %s.fg must be #rgb or #rrggbb, got %q", label, name, style.Fg)
 	}
 	if style.Bg != "" && !themeColorPattern.MatchString(style.Bg) {
-		return fmt.Errorf("theme %s.bg must be #rgb or #rrggbb, got %q", name, style.Bg)
+		return fmt.Errorf("%s: theme %s.bg must be #rgb or #rrggbb, got %q", label, name, style.Bg)
 	}
 	return nil
 }

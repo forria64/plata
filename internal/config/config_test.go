@@ -82,24 +82,38 @@ func TestDefaultsLoad(t *testing.T) {
 	}
 }
 
-// writeConfigDir materializes a config tree with the given content as
-// its default.toml.
+// writeConfigDir materializes a seeded config tree and then replaces
+// its default.toml with the test-provided content.
 func writeConfigDir(t *testing.T, content string) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "config")
+	if err := Seed(Paths{ConfigDir: dir}); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "default.toml"),
 		[]byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	themesDir := filepath.Join(dir, "themes")
-	if err := os.MkdirAll(themesDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(themesDir, "default.toml"),
-		[]byte(defaultThemeTOML), 0o644); err != nil {
+	return dir
+}
+
+func writeSeededConfigDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "config")
+	if err := Seed(Paths{ConfigDir: dir}); err != nil {
 		t.Fatal(err)
 	}
 	return dir
+}
+
+func writeConfigFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestResolvePathsHonorsEnvOverrides(t *testing.T) {
@@ -144,11 +158,25 @@ func TestSeedRestoresTemplateAndLeavesOperatorFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	themePath := filepath.Join(ThemesDir(paths.ConfigDir), "default.toml")
+	if _, err := os.Stat(themePath); err != nil {
+		t.Fatalf("Seed must write the default theme: %v", err)
+	}
 	if err := os.WriteFile(templatePath, []byte("# tampered\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(themePath, []byte("# tampered theme\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	overlayPath := filepath.Join(paths.ConfigDir, "20-operator.toml")
 	if err := os.WriteFile(overlayPath, []byte("# operator overlay\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	themeOverlayPath := filepath.Join(ThemesDir(paths.ConfigDir), "default", "10-operator.toml")
+	if err := os.MkdirAll(filepath.Dir(themeOverlayPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(themeOverlayPath, []byte("# theme overlay\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -168,6 +196,20 @@ func TestSeedRestoresTemplateAndLeavesOperatorFiles(t *testing.T) {
 	}
 	if string(overlay) != "# operator overlay\n" {
 		t.Fatal("seed touched an operator overlay")
+	}
+	restoredTheme, err := os.ReadFile(themePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(restoredTheme) != defaultThemeTOML {
+		t.Fatal("modified theme template not restored")
+	}
+	themeOverlay, err := os.ReadFile(themeOverlayPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(themeOverlay) != "# theme overlay\n" {
+		t.Fatal("seed touched a theme overlay")
 	}
 }
 
@@ -273,5 +315,133 @@ func TestSecretsRejectUnknownKeysAndBlankValues(t *testing.T) {
 	}
 	if secrets.Complete(secrets.H1) {
 		t.Fatal("blank token must not count as complete")
+	}
+}
+
+func TestDefaultThemeLoads(t *testing.T) {
+	theme, err := DefaultTheme()
+	if err != nil {
+		t.Fatalf("DefaultTheme: %v", err)
+	}
+	if theme.Name != "default" || theme.SchemaVersion != themeSchemaVersion {
+		t.Fatalf("default theme identity wrong: %+v", theme)
+	}
+	for mode, colors := range map[string]ThemeColors{"light": theme.Light, "dark": theme.Dark} {
+		if colors.Link.Fg == "" || colors.Meta.Fg == "" {
+			t.Fatalf("%s theme must define link and meta tokens: %+v", mode, colors)
+		}
+	}
+}
+
+func TestLoadThemeOverlayOrderAndBaseInheritance(t *testing.T) {
+	dir := writeSeededConfigDir(t)
+	overlayDir := filepath.Join(ThemesDir(dir), "default")
+	writeConfigFile(t, filepath.Join(overlayDir, "10-first.toml"),
+		"[dark]\ntext = \"#111111\"\naccent = \"#123456\"\n"+
+			"link = { fg = \"#333333\", underline = true }\nmeta = \"#444444\"\n")
+	writeConfigFile(t, filepath.Join(overlayDir, "20-second.toml"),
+		"[dark]\ntext = \"#222222\"\n")
+
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Theme.Dark.Text.Fg != "#222222" {
+		t.Fatalf("later theme overlay must win: %q", cfg.Theme.Dark.Text.Fg)
+	}
+	if cfg.Theme.Dark.Accent.Fg != "#123456" {
+		t.Fatalf("earlier-only overlay key lost: %q", cfg.Theme.Dark.Accent.Fg)
+	}
+	if cfg.Theme.Dark.Link.Fg != "#333333" || !cfg.Theme.Dark.Link.Underline {
+		t.Fatalf("link overlay lost: %+v", cfg.Theme.Dark.Link)
+	}
+	if cfg.Theme.Dark.Meta.Fg != "#444444" {
+		t.Fatalf("meta overlay lost: %q", cfg.Theme.Dark.Meta.Fg)
+	}
+	if cfg.Theme.Light.Text.Fg == "" {
+		t.Fatal("unrelated mode lost its base theme colors")
+	}
+}
+
+func TestLoadThemeRejectsUnknownKeysAndInvalidColor(t *testing.T) {
+	dir := writeSeededConfigDir(t)
+	overlayDir := filepath.Join(ThemesDir(dir), "default")
+	writeConfigFile(t, filepath.Join(overlayDir, "10-bad.toml"),
+		"[dark]\nunexpected = 1\n")
+	_, err := Load(dir)
+	if err == nil || !strings.Contains(err.Error(), "unknown theme keys") ||
+		!strings.Contains(err.Error(), "dark.unexpected") {
+		t.Fatalf("unknown theme key must fail: %v", err)
+	}
+
+	invalidDir := writeSeededConfigDir(t)
+	invalidOverlay := filepath.Join(ThemesDir(invalidDir), "default", "10-bad.toml")
+	writeConfigFile(t, invalidOverlay, "[dark]\ntext = \"red\"\n")
+	_, err = Load(invalidDir)
+	if err == nil || !strings.Contains(err.Error(), "dark.text.fg") ||
+		!strings.Contains(err.Error(), "10-bad.toml") {
+		t.Fatalf("invalid theme color must fail naming the source: %v", err)
+	}
+}
+
+func TestLoadThemeRejectsNameMismatchAndMissingFile(t *testing.T) {
+	dir := writeSeededConfigDir(t)
+	overlayDir := filepath.Join(ThemesDir(dir), "default")
+	writeConfigFile(t, filepath.Join(overlayDir, "10-name.toml"), "name = \"other\"\n")
+	_, err := Load(dir)
+	if err == nil || !strings.Contains(err.Error(), "does not match selected theme") {
+		t.Fatalf("theme name mismatch must fail: %v", err)
+	}
+
+	missingDir := writeSeededConfigDir(t)
+	writeConfigFile(t, filepath.Join(missingDir, "10-theme.toml"),
+		"[tui]\ntheme_name = \"missing\"\n")
+	_, err = Load(missingDir)
+	if err == nil || !strings.Contains(err.Error(), "missing.toml") {
+		t.Fatalf("missing theme file must fail: %v", err)
+	}
+}
+
+func TestValidationRejectsBadTUIValues(t *testing.T) {
+	cases := []struct {
+		name    string
+		overlay string
+		want    string
+	}{
+		{name: "theme mode", overlay: "[tui]\ntheme = \"neon\"\n", want: "tui.theme"},
+		{name: "theme name", overlay: "[tui]\ntheme_name = \"../evil\"\n", want: "tui.theme_name"},
+		{name: "non loopback listen", overlay: "[tui]\nssh_listen = \"0.0.0.0:23235\"\n", want: "loopback"},
+		{name: "bad port", overlay: "[tui]\nssh_listen = \"127.0.0.1:99999\"\n", want: "1-65535"},
+		{name: "relative host key", overlay: "[tui]\nssh_host_key_path = \"relative/key\"\n", want: "ssh_host_key_path"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			dir := writeSeededConfigDir(t)
+			writeConfigFile(t, filepath.Join(dir, "10-test.toml"), testCase.overlay)
+			_, err := Load(dir)
+			if err == nil || !strings.Contains(err.Error(), testCase.want) {
+				t.Fatalf("bad TUI value must fail with %q: %v", testCase.want, err)
+			}
+		})
+	}
+}
+
+func TestValidationGatesSSHFieldsOnServiceEnabled(t *testing.T) {
+	cases := []struct {
+		name    string
+		overlay string
+	}{
+		{name: "tui disabled", overlay: "[tui]\nenabled = false\nssh_host_key_path = \"relative/key\"\n"},
+		{name: "ssh disabled host key", overlay: "[tui]\nssh_enabled = false\nssh_host_key_path = \"relative/key\"\n"},
+		{name: "ssh disabled listen", overlay: "[tui]\nssh_enabled = false\nssh_listen = \"0.0.0.0:1\"\n"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			dir := writeSeededConfigDir(t)
+			writeConfigFile(t, filepath.Join(dir, "10-test.toml"), testCase.overlay)
+			if _, err := Load(dir); err != nil {
+				t.Fatalf("disabled SSH service must not validate SSH fields: %v", err)
+			}
+		})
 	}
 }

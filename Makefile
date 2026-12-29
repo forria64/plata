@@ -41,6 +41,12 @@ import-boundary:
 	@if $(GO) list -f '{{join .Imports "\n"}}{{"\n"}}{{join .TestImports "\n"}}{{"\n"}}{{join .XTestImports "\n"}}' ./internal/query | grep -v 'plata/internal/config' | grep -v 'plata/internal/store' | grep -v 'plata/internal/platforms' | grep -q 'forria/plata/internal/'; then \
 		echo "internal/query must import only internal/config, internal/store, and internal/platforms"; exit 1; \
 	fi
+	@if $(GO) list -f '{{join .Imports "\n"}}{{"\n"}}{{join .TestImports "\n"}}{{"\n"}}{{join .XTestImports "\n"}}' ./internal/tui | grep -v 'plata/internal/query' | grep -q 'forria/plata/internal/'; then \
+		echo "internal/tui must import only internal/query"; exit 1; \
+	fi
+	@if $(GO) list -f '{{join .Imports "\n"}}{{"\n"}}{{join .TestImports "\n"}}{{"\n"}}{{join .XTestImports "\n"}}' ./internal/pacing | grep -q 'forria/plata/internal/'; then \
+		echo "internal/pacing must import nothing internal"; exit 1; \
+	fi
 	@echo "import boundaries ok"
 
 check-full: check import-boundary

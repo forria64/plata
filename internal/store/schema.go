@@ -1,7 +1,7 @@
 package store
 
 // sharedSchemaVersion is the current shared database schema version.
-const sharedSchemaVersion = 1
+const sharedSchemaVersion = 2
 
 // sharedSchemaSQL creates the platforms, programs, and roe_cache tables.
 // Idempotent: applied at every open.

@@ -7,14 +7,10 @@ import (
 )
 
 func cardWidth(screenWidth int) int {
-	width := screenWidth
-	if width > 96 {
-		width = 96
+	if screenWidth > 96 {
+		return 96
 	}
-	if width < 40 {
-		width = screenWidth
-	}
-	return width
+	return screenWidth
 }
 
 func cardTopLine(theme Theme, title string, width int) string {

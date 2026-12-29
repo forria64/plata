@@ -60,6 +60,12 @@ func (s *Server) failedAuth(err error, platform, handle string) *mcp.CallToolRes
 	return s.outcomeResult(StatusFailed, ReasonAuthFailed, platform, handle, err.Error())
 }
 
+// failedStorage marks a persistence failure distinctly: the tool tried,
+// and the local store is the layer that broke.
+func (s *Server) failedStorage(err error, platform, handle string) *mcp.CallToolResult {
+	return s.outcomeResult(StatusFailed, ReasonStorage, platform, handle, err.Error())
+}
+
 // outcomeResult packs the shape into the wire result and logs the
 // event on the server logger: refusals and failures are the operational
 // signals an incident or a misconfiguration hunt runs on. The value

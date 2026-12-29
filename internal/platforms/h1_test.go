@@ -16,7 +16,7 @@ import (
 )
 
 // h1TestConfig is a fast default: tight pagination to exercise page
-// walks, no real pacing (the pause seam records intervals instead).
+// walks and a short pacing floor to keep tests quick.
 func h1TestConfig(pageSize int) config.H1Config {
 	return config.H1Config{
 		Enabled:               true,
@@ -45,8 +45,8 @@ func newTestH1(t *testing.T, cfg config.H1Config, handler http.Handler) (
 }
 
 // newTestH1Wrapped builds the platform with the handler wrapped in its
-// own request log: callers get the platform, the pause recorder, and
-// the log holding every request the server received.
+// own request log: callers get the platform and the log holding every
+// request the server received.
 func newTestH1Wrapped(t *testing.T, cfg config.H1Config,
 	build func(log *requestLog) http.Handler,
 ) (*H1Platform, *requestLog) {
@@ -234,7 +234,7 @@ func TestAuthErrorSurfacesFor401And403(t *testing.T) {
 	}
 }
 
-func TestROEComposesThreeCalls(t *testing.T) {
+func TestROEComposesTwoCalls(t *testing.T) {
 	// The live single-program endpoint returns the JSON:API resource
 	// bare: id/type/attributes at top level, no data envelope.
 	detail := `{"id":"1","type":"program","attributes":{"handle":"example",` +

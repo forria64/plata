@@ -18,25 +18,19 @@ text = "#2f2424"
 muted = "#6b5456"
 accent = "#b84b00"
 link = { fg = "#b03060", underline = true }
+meta = "#7c6f64"
 info = "#9a3f6b"
 success = "#4f6b10"
 warning = "#8a5a00"
 error = "#b3261e"
-palette = [
-  "#9f2f2f", "#4f6b10", "#7a5c00", "#2f5f6f",
-  "#7b3f6e", "#2f6f4f", "#6b5540", "#5a4478",
-]
 
 [dark]
 text = "#eccacc"
 muted = "#d4a8aa"
 accent = "#ff7001"
 link = { fg = "#ffa5a3", underline = true }
+meta = "#bdae93"
 info = "#f79492"
 success = "#a9b665"
 warning = "#f0c040"
 error = "#ff5f5f"
-palette = [
-  "#fb4934", "#b8bb26", "#fabd2f", "#83a598",
-  "#d3869b", "#8ec07c", "#d5c4a1", "#b08aa8",
-]

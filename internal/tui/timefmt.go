@@ -17,13 +17,11 @@ func formatDisplayTime(value time.Time) string {
 
 // parseStoredTimestamp accepts the UTC RFC3339 variants written by the store.
 func parseStoredTimestamp(text string) (time.Time, bool) {
-	if parsed, err := time.Parse(time.RFC3339Nano, text); err == nil {
-		return parsed, true
+	parsed, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil {
+		return time.Time{}, false
 	}
-	if parsed, err := time.Parse(time.RFC3339, text); err == nil {
-		return parsed, true
-	}
-	return time.Time{}, false
+	return parsed, true
 }
 
 // formatTimestampString normalizes a stored timestamp for display and

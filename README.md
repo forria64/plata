@@ -9,14 +9,14 @@
 *   Pick your war before you fight,                        *
 *   Smartest way to prove your might;                      *
 *   Scope is gospel, keep it tight,                        *
-*   Log the trail you ride tonight.                        *
+*   Read the rules before the night.                       *
 ************************************************************
 ```
 
 <p>
 <a href="https://go.dev" title="Go 1.26"><img src="https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white" alt="Go 1.26"></a>
 <a href="https://modelcontextprotocol.io" title="MCP over stdio"><img src="https://img.shields.io/badge/MCP-stdio-000000?logo=modelcontextprotocol&logoColor=white" alt="MCP stdio"></a>
-<a href="https://sqlite.org" title="SQLite, WAL, two tiers"><img src="https://img.shields.io/badge/SQLite-WAL%20two%20tiers-003B57?logo=sqlite&logoColor=white" alt="SQLite WAL two tiers"></a>
+<a href="https://sqlite.org" title="SQLite, WAL, shared cache"><img src="https://img.shields.io/badge/SQLite-WAL%20shared%20cache-003B57?logo=sqlite&logoColor=white" alt="SQLite WAL shared cache"></a>
 <a href="#license" title="GPL-3.0-only"><img src="https://img.shields.io/badge/License-GPL--3.0--only-blue" alt="GPL-3.0-only"></a>
 </p>
 
@@ -47,7 +47,9 @@ Before the first tool call, understand the deal. Plata looks. That
 is the entire contract.
 
 It cannot submit a report. It cannot leave a comment. It cannot
-send so much as a thank-you note. It cannot write anything at all.
+send so much as a thank-you note. It never writes to a platform.
+Local writes stay on your disk: the SQLite cache, the seeded config
+and theme files, and the loopback SSH host key.
 
 If that disappoints you, sit with it. A program-board tool that can
 also trigger stuff has no business being driven by an agent, and the
@@ -186,12 +188,14 @@ ssh -p 23235 localhost    # loopback SSH listener started by `plata`
 ```
 
 The default `plata` process runs enabled services from config: MCP
-stdio plus the loopback SSH TUI. Set `[mcp] enabled` or `[tui]
-enabled` to choose what starts. The SSH listener has no SSH auth and
-is refused on non-loopback addresses; set `[tui] ssh_enabled = false`
-to turn it off. Theme mode is `[tui] theme` (`auto`, `light`, `dark`)
-and theme files live under `~/.config/plata/config/themes/` with
-operator overlays in `themes/<name>/*.toml`.
+stdio plus the loopback SSH TUI. Set `[mcp] enabled` and
+`[tui] enabled` plus `ssh_enabled = true` to choose what starts. The
+SSH listener has no SSH auth and is refused on non-loopback addresses;
+set `[tui] ssh_enabled = false` to turn it off. Theme mode is
+`[tui] theme` (`auto`, `light`, `dark`; `auto` probes the terminal and
+falls back to light) and theme files live under
+`~/.config/plata/config/themes/` with operator overlays in
+`themes/<name>/*.toml`.
 
 First run writes the fully-commented default config to
 `~/.config/plata/config/default.toml`. Leave it alone or stack on
@@ -214,13 +218,15 @@ One cache database lives under `~/.local/share/plata/`, owner-only at
 
 Most numbers are policy, so they live in config with defaults and
 comments in `config/default.toml`. Non-finite values (`nan`, `inf`)
-fail startup, and page sizes are clamped.
+fail startup, and page sizes past the API clamp fail startup instead
+of being silently clamped.
 
 A few numbers are law, so they live in code: the platform rate
 limits (600 general reads and 50 structured-scope reads per minute
-on the HackerOne Hacker API), the pacing floor between scope
-requests (`h1.scope_pace_seconds`, default 1.5), and the hard
-pagination ceiling (`h1.max_pages`), which stops the run with an
+on the HackerOne Hacker API). The pacing floor between scope
+requests (`h1.scope_pace_seconds`, default 1.5) and the hard
+pagination ceiling (`h1.max_pages`) are config knobs whose defaults
+keep you inside that law; exhausting the ceiling stops the run with an
 error instead of handing you a truncated world and wishing you
 luck. Policy is yours to bend. Law is not. The law keeps you off
 the radar, and off the radar is where the long careers happen.
@@ -228,7 +234,7 @@ the radar, and off the radar is where the long careers happen.
 ## Development
 
 ```
-make check-full        # build, vet, lint, tidy-check, test
+make check-full        # build, vet, lint, tidy-check, test, import-boundary
 ```
 
 One command, the whole jury. Green means ship it; red means believe
@@ -251,6 +257,7 @@ plata/
 │                       knows which platforms exist.
 └── internal/
     ├── config/          Paths, seeding, layered decode, theme files.
+    ├── pacing/          Shared token bucket for platform request pacing.
     ├── platforms/       The contract, the registry, and one file per vendor.
     ├── query/           Shared read service, cache, filtering, and views.
     ├── server/          Three MCP tools, schemas, and the embedded doc.

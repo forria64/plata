@@ -12,10 +12,13 @@ import (
 // Sentinel errors the tool boundary maps to its closed refusal and
 // failure vocabulary.
 var (
-	ErrUnknownPlatform = errors.New("unknown platform")
-	ErrUnknownProgram  = errors.New("unknown program")
-	ErrInvalidHandle   = errors.New("invalid handle")
-	ErrInvalidInput    = errors.New("invalid input")
+	ErrUnknownPlatform   = errors.New("unknown platform")
+	ErrUnknownProgram    = errors.New("unknown program")
+	ErrInvalidHandle     = errors.New("invalid handle")
+	ErrInvalidInput      = errors.New("invalid input")
+	ErrInvalidVocabulary = errors.New("invalid vocabulary")
+	ErrPlatformDisabled  = errors.New("platform disabled")
+	ErrStorage           = errors.New("storage")
 )
 
 // PlatformStatus is one platform's live probe row. A disabled platform
@@ -108,14 +111,23 @@ func (s *Service) Programs(
 	if !ok {
 		return ProgramList{}, fmt.Errorf("%w: %q", ErrUnknownPlatform, platformName)
 	}
+	if !s.enabled[platform.Name()] {
+		return ProgramList{}, fmt.Errorf("%w: %q", ErrPlatformDisabled, platformName)
+	}
 	if filters.Sort != "" && !ValidSort(filters.Sort) {
-		return ProgramList{}, fmt.Errorf("invalid sort %q", filters.Sort)
+		return ProgramList{}, fmt.Errorf("%w: unknown sort %q; valid values: age, handle, name",
+			ErrInvalidVocabulary, filters.Sort)
+	}
+	if filters.Limit < 0 {
+		return ProgramList{}, fmt.Errorf("%w: limit must be at least 1", ErrInvalidInput)
 	}
 	result, err := s.cache.Programs(ctx, platform)
 	if err != nil {
 		return ProgramList{}, err
 	}
-	if filters.Limit == 0 {
+	if filters.Unlimited {
+		filters.Limit = 0
+	} else {
 		filters.Limit = s.options.LimitOrDefault(filters.Limit)
 	}
 	shown, count, err := FilterPrograms(result.Rows, filters)
@@ -144,6 +156,9 @@ func (s *Service) ROE(
 	if !ok {
 		return ROEView{}, fmt.Errorf("%w: %q", ErrUnknownPlatform, platformName)
 	}
+	if !s.enabled[platform.Name()] {
+		return ROEView{}, fmt.Errorf("%w: %q", ErrPlatformDisabled, platformName)
+	}
 	if !platforms.ValidateHandle(handle) {
 		return ROEView{}, fmt.Errorf("%w: %q", ErrInvalidHandle, handle)
 	}
@@ -154,5 +169,9 @@ func (s *Service) ROE(
 		}
 		return ROEView{}, err
 	}
-	return ROEFromRow(result.Row, result.Cached)
+	view, err := ROEFromRow(result.Row, result.Cached)
+	if err != nil {
+		return ROEView{}, fmt.Errorf("%w: %w", ErrStorage, err)
+	}
+	return view, nil
 }

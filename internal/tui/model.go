@@ -3,7 +3,6 @@ package tui
 
 import (
 	"context"
-	"fmt"
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
@@ -53,24 +52,29 @@ type Options struct {
 	Version   string
 	ThemeMode string
 	Theme     ThemeSpec
-	PlainMode bool
+	IsPlain   bool
+	Context   context.Context
 }
 
 // App is the root Bubble Tea model.
 type App struct {
-	svc      Service
-	theme    Theme
-	width    int
-	height   int
-	screen   screenID
-	overlay  overlayID
-	keys     keyMap
-	version  string
-	gen      uint64
-	ctx      context.Context
-	cancel   context.CancelFunc
-	spinner  spinner.Model
-	spinning bool
+	service    Service
+	theme      Theme
+	themeMode  string
+	themeSpec  ThemeSpec
+	isPlain    bool
+	isDark     bool
+	width      int
+	height     int
+	screen     screenID
+	overlay    overlayID
+	keys       keyMap
+	version    string
+	generation uint64
+	ctx        context.Context
+	cancel     context.CancelFunc
+	spinner    spinner.Model
+	isSpinning bool
 
 	platforms loadState[query.PlatformList]
 	programs  loadState[query.ProgramList]
@@ -85,25 +89,33 @@ type App struct {
 	programOffset  int
 	roeOffset      int
 
-	filter        string
-	filterEditing bool
-	filterInput   string
+	filter          string
+	isFilterEditing bool
+	filterInput     string
 
-	alerts     []alert
+	alert      *alert
 	helpOffset int
-	toast      string
 }
 
 // NewModel builds the root model with the given service and options.
-func NewModel(svc Service, opts Options) *App {
-	version := opts.Version
+func NewModel(service Service, options Options) *App {
+	version := options.Version
 	if version == "" {
 		version = "0.0.0"
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	parent := options.Context
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	isDark := options.ThemeMode == "dark"
 	return &App{
-		svc:       svc,
-		theme:     newThemeFromSpec(opts.Theme, opts.ThemeMode, opts.PlainMode),
+		service:   service,
+		theme:     newThemeFromSpec(options.Theme, isDark, options.IsPlain),
+		themeMode: options.ThemeMode,
+		themeSpec: options.Theme,
+		isPlain:   options.IsPlain,
+		isDark:    isDark,
 		keys:      defaultKeys(),
 		version:   version,
 		ctx:       ctx,
@@ -115,21 +127,36 @@ func NewModel(svc Service, opts Options) *App {
 	}
 }
 
-// Init starts the first read and the spinner.
-func (m *App) Init() tea.Cmd {
-	m.gen++
-	m.platforms.gen = m.gen
-	m.platforms.status = loadLoading
-	m.spinning = true
-	return tea.Batch(loadPlatformsCmd(m.readContext(), m.svc, m.gen), m.spinner.Tick)
+// Close cancels the model read context.
+func (m *App) Close() {
+	if m.cancel != nil {
+		m.cancel()
+	}
 }
 
-func (m *App) nextGen() uint64 {
-	m.gen++
-	if m.gen == 0 {
-		m.gen = 1
+// Init starts the first read, the spinner, and the background probe
+// when the theme resolves the terminal background automatically.
+func (m *App) Init() tea.Cmd {
+	m.generation++
+	m.platforms.generation = m.generation
+	m.platforms.status = loadLoading
+	m.isSpinning = true
+	commands := []tea.Cmd{
+		loadPlatformsCmd(m.readContext(), m.service, m.generation),
+		m.spinner.Tick,
 	}
-	return m.gen
+	if m.themeMode == "auto" {
+		commands = append(commands, tea.RequestBackgroundColor)
+	}
+	return tea.Batch(commands...)
+}
+
+func (m *App) nextGeneration() uint64 {
+	m.generation++
+	if m.generation == 0 {
+		m.generation = 1
+	}
+	return m.generation
 }
 
 func (m *App) readContext() context.Context {
@@ -155,36 +182,11 @@ func (m *App) bodyHeight() int {
 }
 
 func (m *App) visiblePlatforms() []query.PlatformStatus {
-	rows := m.platforms.data.Platforms
-	if m.filter == "" {
-		return rows
-	}
-	needle := m.filter
-	out := make([]query.PlatformStatus, 0, len(rows))
-	for _, row := range rows {
-		if containsFold(row.Name, needle) || containsFold(row.Detail, needle) {
-			out = append(out, row)
-		}
-	}
-	return out
+	return m.platforms.data.Platforms
 }
 
 func (m *App) visiblePrograms() []query.Program {
-	rows := m.programs.data.Programs
-	if m.filter == "" {
-		return rows
-	}
-	needle := m.filter
-	out := make([]query.Program, 0, len(rows))
-	for _, row := range rows {
-		haystack := row.Handle + " " + deref(row.Name) + " " +
-			deref(row.SubmissionState) + " " + deref(row.StartedAcceptingAt) + " " +
-			fmt.Sprintf("%t", row.OffersBounties)
-		if containsFold(haystack, needle) {
-			out = append(out, row)
-		}
-	}
-	return out
+	return m.programs.data.Programs
 }
 
 func (m *App) currentPlatform() (query.PlatformStatus, bool) {
@@ -203,10 +205,6 @@ func (m *App) currentProgram() (query.Program, bool) {
 	}
 	cursor := clampCursor(m.programCursor, len(rows))
 	return rows[cursor], true
-}
-
-func (m *App) layout() (bodyHeight int) {
-	return m.bodyHeight()
 }
 
 func (m *App) clampCursors() {
@@ -256,6 +254,9 @@ func (m *App) ensurePlatformWindow() {
 
 func (m *App) ensureProgramWindow() {
 	rows := m.listRowSlots()
+	if m.programs.data.Count > 0 && rows > 1 {
+		rows--
+	}
 	m.programCursor, m.programOffset = ensureWindow(
 		m.programCursor, m.programOffset, len(m.visiblePrograms()), rows)
 }
@@ -273,44 +274,9 @@ func clampCursor(cursor, count int) int {
 	return cursor
 }
 
-func deref(value *string) string {
+func stringValue(value *string) string {
 	if value == nil {
 		return ""
 	}
 	return *value
-}
-
-func containsFold(haystack, needle string) bool {
-	return len(needle) == 0 ||
-		len(haystack) >= len(needle) && indexFold(haystack, needle) >= 0
-}
-
-func indexFold(haystack, needle string) int {
-	lower := make([]rune, 0, len(needle))
-	for _, r := range needle {
-		if r >= 'A' && r <= 'Z' {
-			r += 'a' - 'A'
-		}
-		lower = append(lower, r)
-	}
-	h := make([]rune, 0, len(haystack))
-	for _, r := range haystack {
-		if r >= 'A' && r <= 'Z' {
-			r += 'a' - 'A'
-		}
-		h = append(h, r)
-	}
-	for i := 0; i+len(lower) <= len(h); i++ {
-		match := true
-		for j := range lower {
-			if h[i+j] != lower[j] {
-				match = false
-				break
-			}
-		}
-		if match {
-			return i
-		}
-	}
-	return -1
 }

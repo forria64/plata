@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -18,7 +19,7 @@ const minTerminalHeight = 10
 // View renders the whole terminal frame.
 func (m *App) View() tea.View {
 	view := tea.NewView(m.renderFrame())
-	if m.theme.plain {
+	if m.theme.isPlain {
 		view.AltScreen = false
 		view.WindowTitle = ""
 	} else {
@@ -40,9 +41,6 @@ func (m *App) renderFrame() string {
 		return m.renderHelp()
 	}
 	bodyHeight := m.bodyHeight()
-	if bodyHeight < 1 {
-		bodyHeight = 1
-	}
 	var body []string
 	switch m.screen {
 	case screenPlatforms:
@@ -63,7 +61,7 @@ func (m *App) renderFrame() string {
 			body[i] = m.theme.render(m.theme.text, line)
 		}
 	}
-	if m.screen == screenPrograms && m.filterEditing {
+	if m.screen == screenPrograms && m.isFilterEditing {
 		body = renderSearchOverlay(m.theme, body, m.width, bodyHeight,
 			"Search programs", m.filterInput)
 	}
@@ -114,21 +112,42 @@ func (m *App) breadcrumbLine() string {
 
 func (m *App) headerLine() string {
 	version := strings.TrimPrefix(m.version, "v")
-	updated := m.lastUpdated()
+	updated, cached := m.provenance()
 	updatedText := formatDisplayTime(updated)
-	stale := " "
-	if m.isStale() {
-		stale = " STALE"
+	if cached {
+		updatedText += " CACHED"
+	}
+	if m.isAnyStale() {
+		updatedText += " STALE"
 	}
 	line := m.theme.bold(m.theme.accent, "PLATA v"+version) +
 		m.theme.render(m.theme.muted, "  |  ") +
 		m.theme.render(m.theme.muted, "UPDATED: ") +
-		m.theme.bold(m.theme.info, updatedText+stale)
+		m.theme.bold(m.theme.meta, updatedText)
 	return truncateDisplay(line, m.width)
 }
 
+func (m *App) provenance() (time.Time, bool) {
+	var raw string
+	var cached bool
+	switch m.screen {
+	case screenPlatforms:
+		raw = m.platforms.data.CheckedAt
+	case screenPrograms:
+		raw = m.programs.data.FetchedAt
+		cached = m.programs.data.Cached
+	case screenROE:
+		raw = m.roe.data.FetchedAt
+		cached = m.roe.data.Cached
+	}
+	if parsed, ok := parseStoredTimestamp(raw); ok {
+		return parsed, cached
+	}
+	return m.lastUpdated(), false
+}
+
 func (m *App) footerLine() string {
-	hint := "j/k move  enter open  / search  r refresh  ? help  q quit"
+	hint := "j/k move  enter open  r refresh  ? help  q quit"
 	switch m.screen {
 	case screenPlatforms:
 	case screenPrograms:
@@ -136,36 +155,31 @@ func (m *App) footerLine() string {
 	case screenROE:
 		hint = "j/k scroll  esc back  r refresh  ? help  q quit"
 	}
-	if m.filterEditing {
+	if m.isFilterEditing {
 		hint = "type to search  enter apply  esc cancel"
 	}
 	return truncateDisplay(m.theme.render(m.theme.muted, hint), m.width)
 }
 
 func (m *App) alertLine() string {
-	if len(m.alerts) == 0 {
+	if m.alert == nil {
 		return ""
 	}
-	last := m.alerts[len(m.alerts)-1]
 	style := m.theme.warning
-	if last.level == alertError {
+	if m.alert.level == alertError {
 		style = m.theme.err
 	}
-	return truncateDisplay(m.theme.bold(style, last.text), m.width)
+	return truncateDisplay(m.theme.bold(style, m.alert.text), m.width)
 }
 
 func (m *App) platformBody(visible int) []string {
 	rows := m.visiblePlatforms()
-	if m.filterEditing {
-		prefix := m.theme.bold(m.theme.accent, "search: ")
-		return []string{truncateDisplay(prefix+m.filterInput, m.width)}
-	}
 	if len(rows) == 0 {
 		if m.platforms.status == loadLoading {
 			return []string{"loading platforms..."}
 		}
-		if m.filter != "" {
-			return []string{"no platforms match"}
+		if m.platforms.status == loadError && !m.platforms.hasData {
+			return []string{"failed to load platforms"}
 		}
 		return []string{"no platforms configured"}
 	}
@@ -174,8 +188,9 @@ func (m *App) platformBody(visible int) []string {
 		start = 0
 	}
 	out := []string{
-		truncateDisplay(m.theme.bold(m.theme.text,
-			"  NAME        ENABLED  REACHABLE  AUTH"), m.width),
+		truncateDisplay(m.theme.bold(m.theme.meta,
+			"  "+cell("NAME", 11)+" "+cell("ENABLED", 8)+" "+
+				cell("REACHABLE", 10)+" "+cell("AUTH", 10)), m.width),
 		m.dividerLine(),
 	}
 	for i := start; i < len(rows) && len(out) < visible; i++ {
@@ -185,9 +200,10 @@ func (m *App) platformBody(visible int) []string {
 		if selected {
 			marker = "> "
 		}
-		line := marker + fmt.Sprintf("%-11s %-8t %-10s %-10s",
-			sanitizeText(platformLabelFor(row)), row.Enabled,
-			boolText(row.Reachable), boolText(row.Authenticated))
+		line := marker + cell(platformLabelFor(row), 11) + " " +
+			cell(fmt.Sprintf("%t", row.Enabled), 8) + " " +
+			cell(boolText(row.Reachable), 10) + " " +
+			cell(boolText(row.Authenticated), 10)
 		if selected {
 			line = m.theme.bold(m.theme.accent, line)
 		}
@@ -196,12 +212,109 @@ func (m *App) platformBody(visible int) []string {
 	return out
 }
 
+type tableColumn[T any] struct {
+	title    string
+	width    int
+	minWidth int
+	flexible bool
+	// dropRank orders removal when columns do not fit: higher drops first,
+	// zero means the column is never dropped.
+	dropRank int
+	value    func(T) string
+}
+
+func fitColumns[T any](columns []tableColumn[T], width int) []tableColumn[T] {
+	fitted := make([]tableColumn[T], len(columns))
+	copy(fitted, columns)
+	for {
+		total := 2
+		for i := range fitted {
+			total += fitted[i].width
+			if i > 0 {
+				total++
+			}
+		}
+		if total <= width {
+			return fitted
+		}
+		shrunk := false
+		for i := len(fitted) - 1; i >= 0; i-- {
+			if fitted[i].flexible && fitted[i].width > fitted[i].minWidth {
+				fitted[i].width--
+				shrunk = true
+				break
+			}
+		}
+		if shrunk {
+			continue
+		}
+		dropIndex := -1
+		dropRank := 0
+		for i := range fitted {
+			if fitted[i].dropRank > dropRank {
+				dropRank = fitted[i].dropRank
+				dropIndex = i
+			}
+		}
+		if dropIndex < 0 {
+			return fitted
+		}
+		fitted = append(fitted[:dropIndex], fitted[dropIndex+1:]...)
+	}
+}
+
+func renderTableHeader[T any](columns []tableColumn[T]) string {
+	parts := make([]string, 0, len(columns))
+	for _, column := range columns {
+		parts = append(parts, cell(column.title, column.width))
+	}
+	return "  " + strings.Join(parts, " ")
+}
+
+func renderTableRow[T any](marker string, columns []tableColumn[T], row T) string {
+	parts := make([]string, 0, len(columns))
+	for _, column := range columns {
+		parts = append(parts, cell(column.value(row), column.width))
+	}
+	return marker + strings.Join(parts, " ")
+}
+
+func programColumns() []tableColumn[query.Program] {
+	return []tableColumn[query.Program]{
+		{
+			title: "HANDLE", width: 36, minWidth: 12, flexible: true,
+			value: func(program query.Program) string { return program.Handle },
+		},
+		{
+			title: "NAME", width: 60, minWidth: 12, flexible: true,
+			value: func(program query.Program) string { return stringValue(program.Name) },
+		},
+		{
+			title: "SUBMISSION", width: 24, minWidth: 10, dropRank: 1,
+			value: func(program query.Program) string { return stringValue(program.SubmissionState) },
+		},
+		{
+			title: "BOUNTY", width: 14, minWidth: 5, dropRank: 2,
+			value: func(program query.Program) string { return fmt.Sprintf("%t", program.OffersBounties) },
+		},
+		{
+			title: "STARTED", width: 24, minWidth: 19, dropRank: 3,
+			value: func(program query.Program) string {
+				return formatTimestampString(stringValue(program.StartedAcceptingAt))
+			},
+		},
+	}
+}
+
 func (m *App) programBody(visible int) []string {
 	rows := m.visiblePrograms()
 	if m.programs.status == loadLoading && !m.programs.hasData {
 		return []string{"loading programs..."}
 	}
 	if len(rows) == 0 {
+		if m.programs.status == loadError && !m.programs.hasData {
+			return []string{"failed to load programs"}
+		}
 		if m.filter != "" {
 			return []string{"no programs match"}
 		}
@@ -211,106 +324,35 @@ func (m *App) programBody(visible int) []string {
 	if start < 0 {
 		start = 0
 	}
-	const (
-		handleWidth     = 36
-		nameWidth       = 60
-		submissionWidth = 24
-		bountyWidth     = 14
-	)
+	columns := fitColumns(programColumns(), m.width)
 	out := []string{
-		truncateDisplay(m.theme.bold(m.theme.text,
-			fmt.Sprintf("  %s %s %s %s %s",
-				cell("HANDLE", handleWidth), cell("NAME", nameWidth),
-				cell("SUBMISSION", submissionWidth), cell("BOUNTY", bountyWidth),
-				"STARTED")), m.width),
+		truncateDisplay(m.theme.bold(m.theme.meta, renderTableHeader(columns)), m.width),
 		m.dividerLine(),
 	}
-	for i := start; i < len(rows) && len(out) < visible; i++ {
+	showCount := m.programs.data.Count > 0
+	limit := visible
+	if showCount && limit > 2 {
+		limit--
+	}
+	for i := start; i < len(rows) && len(out) < limit; i++ {
 		row := rows[i]
 		selected := i == clampCursor(m.programCursor, len(rows))
 		marker := "  "
 		if selected {
 			marker = "> "
 		}
-		line := marker + fmt.Sprintf("%s %s %s %s %s",
-			cell(row.Handle, handleWidth),
-			cell(deref(row.Name), nameWidth),
-			cell(deref(row.SubmissionState), submissionWidth),
-			cell(fmt.Sprintf("%t", row.OffersBounties), bountyWidth),
-			cell(formatTimestampString(deref(row.StartedAcceptingAt)), 24))
+		line := renderTableRow(marker, columns, row)
 		if selected {
 			line = m.theme.bold(m.theme.accent, line)
 		}
 		out = append(out, truncateDisplay(line, m.width))
 	}
-	if m.programs.data.Count > 0 {
-		out = append(out, m.theme.render(m.theme.muted,
-			fmt.Sprintf("count: %d (total matches %d)", len(rows), m.programs.data.Count)))
-	}
-	return out
-}
-
-func (m *App) roeBody(visible int) []string {
-	if m.roe.status == loadLoading && !m.roe.hasData {
-		return []string{"loading ROE..."}
-	}
-	if !m.roe.hasData {
-		return []string{"no ROE loaded"}
-	}
-	view := m.roe.data
-	scope := decodeRows[scopeRow](view.Scope)
-	lines := []string{m.theme.bold(m.theme.accent, "Scope:"), ""}
-	if len(scope) == 0 {
-		lines = append(lines, "  (none)")
-	} else {
-		const (
-			assetWidth       = 48
-			typeWidth        = 22
-			bountyWidth      = 14
-			submitWidth      = 14
-			maxSeverityWidth = 20
-		)
-		tableDivider := m.theme.render(m.theme.muted,
-			strings.Repeat("·", max(1, m.width-1)))
-		lines = append(lines,
-			tableDivider,
-			truncateDisplay(m.theme.bold(m.theme.text,
-				fmt.Sprintf("  %s %s %s %s %s %s",
-					cell("ASSET", assetWidth), cell("TYPE", typeWidth),
-					cell("BOUNTY", bountyWidth), cell("SUBMIT", submitWidth),
-					cell("MAX", maxSeverityWidth), "INSTRUCTION")),
-				m.width),
-			tableDivider)
-		for _, asset := range scope {
-			line := fmt.Sprintf("  %s %s %s %s %s %s",
-				cell(asset.Identifier, assetWidth),
-				cell(deref(asset.Type), typeWidth),
-				cell(fmt.Sprintf("%t", asset.BountyEligible), bountyWidth),
-				cell(fmt.Sprintf("%t", asset.SubmissionEligible), submitWidth),
-				cell(deref(asset.MaxSeverity), maxSeverityWidth),
-				cell(deref(asset.Instruction), m.width))
-			lines = append(lines, truncateDisplay(line, m.width))
+	if showCount {
+		text := fmt.Sprintf("count: %d", len(rows))
+		if m.programs.data.Count != len(rows) {
+			text += fmt.Sprintf(" (total matches %d)", m.programs.data.Count)
 		}
-	}
-	lines = append(lines, "", m.theme.bold(m.theme.accent, "Policy:"), "")
-	lines = append(lines, wrapText(deref(view.Policy), m.width-2)...)
-	if m.toast != "" {
-		lines = append([]string{m.toast}, lines...)
-	}
-	offset := m.roeOffset
-	if offset > len(lines)-1 {
-		offset = len(lines) - 1
-	}
-	if offset < 0 {
-		offset = 0
-	}
-	out := make([]string, 0, visible)
-	for i := offset; i < len(lines) && len(out) < visible; i++ {
-		line := lines[i]
-		if !strings.ContainsRune(line, 0x1b) {
-			line = truncateDisplay(sanitizeText(line), m.width)
-		}
-		out = append(out, line)
+		out = append(out, m.theme.render(m.theme.muted, text))
 	}
 	return out
 }
@@ -322,6 +364,154 @@ type scopeRow struct {
 	SubmissionEligible bool    `json:"submission_eligible"`
 	MaxSeverity        *string `json:"max_severity"`
 	Instruction        *string `json:"instruction"`
+}
+
+func scopeColumns() []tableColumn[scopeRow] {
+	return []tableColumn[scopeRow]{
+		{
+			title: "ASSET", width: 48, minWidth: 12, flexible: true,
+			value: func(asset scopeRow) string { return asset.Identifier },
+		},
+		{
+			title: "TYPE", width: 22, minWidth: 8, dropRank: 5,
+			value: func(asset scopeRow) string { return stringValue(asset.Type) },
+		},
+		{
+			title: "BOUNTY", width: 14, minWidth: 5, dropRank: 3,
+			value: func(asset scopeRow) string { return fmt.Sprintf("%t", asset.BountyEligible) },
+		},
+		{
+			title: "SUBMIT", width: 14, minWidth: 5, dropRank: 4,
+			value: func(asset scopeRow) string { return fmt.Sprintf("%t", asset.SubmissionEligible) },
+		},
+		{
+			title: "MAX", width: 20, minWidth: 5, dropRank: 2,
+			value: func(asset scopeRow) string { return stringValue(asset.MaxSeverity) },
+		},
+		{
+			title: "INSTRUCTION", width: 48, minWidth: 12, flexible: true, dropRank: 1,
+			value: func(asset scopeRow) string { return stringValue(asset.Instruction) },
+		},
+	}
+}
+
+func (m *App) roeLines() []string {
+	if m.roe.status == loadLoading && !m.roe.hasData {
+		return []string{"loading ROE..."}
+	}
+	if !m.roe.hasData {
+		if m.roe.status == loadError {
+			return []string{"failed to load ROE"}
+		}
+		return []string{"no ROE loaded"}
+	}
+	view := m.roe.data
+	metaHandle := sanitizeText(view.Meta.Handle)
+	metaName := sanitizeText(stringValue(view.Meta.Name))
+	metaState := sanitizeText(stringValue(view.Meta.SubmissionState))
+	metaCurrency := sanitizeText(stringValue(view.Meta.Currency))
+	lines := []string{
+		m.theme.bold(m.theme.accent, "Program:"),
+		truncateDisplay(fmt.Sprintf("  %s  %s", metaHandle, metaName), m.width),
+		truncateDisplay(fmt.Sprintf("  state: %s  bounty: %t  currency: %s",
+			metaState, view.Meta.OffersBounties, metaCurrency), m.width),
+		"",
+		m.theme.bold(m.theme.accent, "Scope:"),
+		"",
+	}
+	scope := decodeRows[scopeRow](view.Scope)
+	if len(scope) == 0 {
+		lines = append(lines, "  (none)")
+	} else {
+		tableDivider := m.theme.render(m.theme.muted,
+			strings.Repeat("·", max(1, m.width-1)))
+		columns := fitColumns(scopeColumns(), m.width)
+		lines = append(lines,
+			tableDivider,
+			truncateDisplay(m.theme.bold(m.theme.meta, renderTableHeader(columns)), m.width),
+			tableDivider)
+		for _, asset := range scope {
+			line := renderTableRow("  ", columns, asset)
+			lines = append(lines, truncateDisplay(line, m.width))
+		}
+	}
+	lines = append(lines, "", m.theme.bold(m.theme.accent, "Policy:"), "")
+	policyLines := wrapText(stringValue(view.Policy), m.width-2)
+	for i, line := range policyLines {
+		policyLines[i] = m.stylePolicyLinks(line)
+	}
+	lines = append(lines, policyLines...)
+	return lines
+}
+
+func (m *App) stylePolicyLinks(line string) string {
+	content := strings.TrimLeft(line, " ")
+	if content == "" {
+		return line
+	}
+	indent := line[:len(line)-len(content)]
+	words := strings.Fields(content)
+	styled := make([]string, 0, len(words))
+	for _, word := range words {
+		styled = append(styled, m.stylePolicyWord(word))
+	}
+	return indent + strings.Join(styled, " ")
+}
+
+func (m *App) stylePolicyWord(word string) string {
+	prefix, link, trailing := splitLinkWord(word)
+	if link == "" {
+		return m.theme.render(m.theme.text, word)
+	}
+	styled := ""
+	if prefix != "" {
+		styled = m.theme.render(m.theme.text, prefix)
+	}
+	styled += m.theme.render(m.theme.link, link)
+	if trailing != "" {
+		styled += m.theme.render(m.theme.text, trailing)
+	}
+	return styled
+}
+
+func splitLinkWord(word string) (string, string, string) {
+	trimmedLeft := strings.TrimLeft(word, "([{<'\"")
+	prefix := word[:len(word)-len(trimmedLeft)]
+	trimmed := strings.TrimRight(trimmedLeft, ".,;:!?)]}>'\"")
+	trailing := trimmedLeft[len(trimmed):]
+	var schemeEnd int
+	switch {
+	case strings.HasPrefix(trimmed, "https://"):
+		schemeEnd = len("https://")
+	case strings.HasPrefix(trimmed, "http://"):
+		schemeEnd = len("http://")
+	default:
+		return "", "", word
+	}
+	if len(trimmed) <= schemeEnd {
+		return "", "", word
+	}
+	return prefix, trimmed, trailing
+}
+
+func (m *App) roeBody(visible int) []string {
+	lines := m.roeLines()
+	offset := m.roeOffset
+	maxOffset := len(lines) - visible
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
+	if offset > maxOffset {
+		offset = maxOffset
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	out := make([]string, 0, visible)
+	for i := offset; i < len(lines) && len(out) < visible; i++ {
+		out = append(out, lines[i])
+	}
+	return out
 }
 
 func decodeRows[T any](value any) []T {
@@ -358,7 +548,7 @@ func wrapText(text string, width int) []string {
 	}
 	normalized := strings.ReplaceAll(text, "\r\n", "\n")
 	lines := make([]string, 0, 1)
-	for _, paragraph := range strings.Split(normalized, "\n") {
+	for paragraph := range strings.SplitSeq(normalized, "\n") {
 		cleaned := strings.TrimSpace(sanitizeText(paragraph))
 		if cleaned == "" {
 			lines = append(lines, "")
@@ -381,7 +571,7 @@ func wrapParagraph(text, indent string, available int) []string {
 			current = ""
 		}
 	}
-	for _, word := range strings.Fields(text) {
+	for word := range strings.FieldsSeq(text) {
 		for lipgloss.Width(word) > available {
 			if current != "" {
 				flush()
@@ -424,6 +614,7 @@ func splitDisplayWidth(text string, width int) (string, string) {
 
 func (m *App) renderHelp() string {
 	entries := m.keys.entries()
+	m.clampHelpOffset()
 	lines := []string{m.theme.bold(m.theme.accent, "plata keys")}
 	for i := m.helpOffset; i < len(entries) && len(lines) < m.height-2; i++ {
 		lines = append(lines, m.theme.render(m.theme.text,
@@ -443,13 +634,13 @@ func (m *App) renderHelp() string {
 	return strings.Join(out, "\n")
 }
 
-func (m *App) isStale() bool {
-	return m.platforms.stale || m.programs.stale || m.roe.stale
+func (m *App) isAnyStale() bool {
+	return m.platforms.isStale || m.programs.isStale || m.roe.isStale
 }
 
 func (m *App) lastUpdated() time.Time {
-	latest := m.platforms.at
-	for _, candidate := range []time.Time{m.programs.at, m.roe.at} {
+	latest := m.platforms.updatedAt
+	for _, candidate := range []time.Time{m.programs.updatedAt, m.roe.updatedAt} {
 		if candidate.After(latest) {
 			latest = candidate
 		}
@@ -499,13 +690,26 @@ func truncateDisplay(text string, width int) string {
 	limit := width - 3
 	var builder strings.Builder
 	used := 0
-	for _, r := range text {
+	sawEscape := false
+	for i := 0; i < len(text); {
+		if text[i] == 0x1b {
+			end := skipEscapeSequence(text, i)
+			builder.WriteString(text[i:end])
+			sawEscape = true
+			i = end
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(text[i:])
 		w := lipgloss.Width(string(r))
 		if used+w > limit {
 			break
 		}
-		builder.WriteRune(r)
+		builder.WriteString(text[i : i+size])
 		used += w
+		i += size
+	}
+	if sawEscape {
+		builder.WriteString("\x1b[0m")
 	}
 	builder.WriteString("...")
 	return builder.String()

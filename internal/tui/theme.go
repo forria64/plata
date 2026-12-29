@@ -23,6 +23,7 @@ type ThemeColors struct {
 	Muted   ThemeTokenSpec
 	Accent  ThemeTokenSpec
 	Link    ThemeTokenSpec
+	Meta    ThemeTokenSpec
 	Info    ThemeTokenSpec
 	Success ThemeTokenSpec
 	Warning ThemeTokenSpec
@@ -43,15 +44,19 @@ func defaultThemeSpec() ThemeSpec {
 	return ThemeSpec{
 		Light: ThemeColors{
 			Text: tokenSpec("#2f2424"), Muted: tokenSpec("#6b5456"),
-			Accent: tokenSpec("#b84b00"), Link: ThemeTokenSpec{Fg: "#b03060", Underline: true},
-			Info: tokenSpec("#9a3f6b"), Success: tokenSpec("#4f6b10"),
-			Warning: tokenSpec("#8a5a00"), Error: tokenSpec("#b3261e"),
+			Accent: tokenSpec("#b84b00"),
+			Link:   ThemeTokenSpec{Fg: "#b03060", Underline: true},
+			Meta:   tokenSpec("#7c6f64"), Info: tokenSpec("#9a3f6b"),
+			Success: tokenSpec("#4f6b10"), Warning: tokenSpec("#8a5a00"),
+			Error: tokenSpec("#b3261e"),
 		},
 		Dark: ThemeColors{
 			Text: tokenSpec("#eccacc"), Muted: tokenSpec("#d4a8aa"),
-			Accent: tokenSpec("#ff7001"), Link: ThemeTokenSpec{Fg: "#ffa5a3", Underline: true},
-			Info: tokenSpec("#f79492"), Success: tokenSpec("#a9b665"),
-			Warning: tokenSpec("#f0c040"), Error: tokenSpec("#ff5f5f"),
+			Accent: tokenSpec("#ff7001"),
+			Link:   ThemeTokenSpec{Fg: "#ffa5a3", Underline: true},
+			Meta:   tokenSpec("#bdae93"), Info: tokenSpec("#f79492"),
+			Success: tokenSpec("#a9b665"), Warning: tokenSpec("#f0c040"),
+			Error: tokenSpec("#ff5f5f"),
 		},
 	}
 }
@@ -71,17 +76,19 @@ func (s ThemeSpec) Resolved() ThemeSpec {
 func themeColorsEmpty(colors ThemeColors) bool {
 	return colors.Text == (ThemeTokenSpec{}) && colors.Muted == (ThemeTokenSpec{}) &&
 		colors.Accent == (ThemeTokenSpec{}) && colors.Link == (ThemeTokenSpec{}) &&
-		colors.Info == (ThemeTokenSpec{}) && colors.Success == (ThemeTokenSpec{}) &&
-		colors.Warning == (ThemeTokenSpec{}) && colors.Error == (ThemeTokenSpec{})
+		colors.Meta == (ThemeTokenSpec{}) && colors.Info == (ThemeTokenSpec{}) &&
+		colors.Success == (ThemeTokenSpec{}) && colors.Warning == (ThemeTokenSpec{}) &&
+		colors.Error == (ThemeTokenSpec{})
 }
 
 // Theme holds the resolved semantic styles for one TUI instance.
 type Theme struct {
-	plain   bool
+	isPlain bool
 	text    lipgloss.Style
 	muted   lipgloss.Style
 	accent  lipgloss.Style
-	success lipgloss.Style
+	link    lipgloss.Style
+	meta    lipgloss.Style
 	warning lipgloss.Style
 	err     lipgloss.Style
 	info    lipgloss.Style
@@ -117,22 +124,19 @@ func styleFor(spec ThemeTokenSpec) lipgloss.Style {
 	return style
 }
 
-func newThemeFromSpec(spec ThemeSpec, themeMode string, plain bool) Theme {
-	dark := themeMode != "light"
-	if themeMode == "auto" {
-		dark = os.Getenv("PLATA_LIGHT") != "1"
-	}
+func newThemeFromSpec(spec ThemeSpec, isDark, isPlain bool) Theme {
 	spec = spec.Resolved()
 	colors := spec.Light
-	if dark {
+	if isDark {
 		colors = spec.Dark
 	}
 	return Theme{
-		plain:   plain || plainMode(),
+		isPlain: isPlain || plainMode(),
 		text:    styleFor(colors.Text),
 		muted:   styleFor(colors.Muted),
 		accent:  styleFor(colors.Accent),
-		success: styleFor(colors.Success),
+		link:    styleFor(colors.Link),
+		meta:    styleFor(colors.Meta),
 		warning: styleFor(colors.Warning),
 		err:     styleFor(colors.Error),
 		info:    styleFor(colors.Info),
@@ -140,14 +144,14 @@ func newThemeFromSpec(spec ThemeSpec, themeMode string, plain bool) Theme {
 }
 
 func (t Theme) render(style lipgloss.Style, text string) string {
-	if t.plain {
+	if t.isPlain {
 		return text
 	}
 	return style.Render(text)
 }
 
 func (t Theme) bold(style lipgloss.Style, text string) string {
-	if t.plain {
+	if t.isPlain {
 		return text
 	}
 	return style.Bold(true).Render(text)

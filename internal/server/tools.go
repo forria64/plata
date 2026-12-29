@@ -13,20 +13,28 @@ import (
 	"github.com/forria/plata/internal/query"
 )
 
-// Server owns the tool handlers. It consumes the platform contract
-// only; wiring constructs the concrete platforms and the enabled set.
+// Server owns the tool handlers. It consumes the shared read service
+// and the platform contract only; wiring constructs the concrete
+// platforms and the enabled set.
 type Server struct {
 	Registry *platforms.Registry
-	// Enabled gates tool registration and live probing per platform,
+	// Enabled gates live probing and program reads per platform,
 	// mirrored from config at wiring time.
 	Enabled map[string]bool
 	Cache   *query.Cache
 	Config  *config.Config
 	Logger  *slog.Logger
+	// Service is the shared read service supplied by wiring; tests may
+	// leave it nil and let the other fields build one.
+	Service *query.Service
 }
 
-// service builds the shared read service the TUI also consumes.
+// service returns the shared read service, building one from the
+// legacy fields when wiring did not supply one.
 func (s *Server) service() *query.Service {
+	if s.Service != nil {
+		return s.Service
+	}
 	return query.NewService(s.Registry, s.Enabled, s.Cache,
 		query.OptionsFromConfig(s.Config))
 }
@@ -110,14 +118,8 @@ type listProgramsInput struct {
 	Limit int `json:"limit,omitempty" jsonschema:"row cap, defaults to list.default_limit"`
 }
 
-// listProgramsOutput is the list_programs payload.
-type listProgramsOutput struct {
-	Platform  string          `json:"platform"`
-	FetchedAt string          `json:"fetched_at"`
-	Cached    bool            `json:"cached"`
-	Count     int             `json:"count"`
-	Programs  []query.Program `json:"programs"`
-}
+// listProgramsOutput aliases the shared read model.
+type listProgramsOutput = query.ProgramList
 
 // listProgramsTool decodes the arguments and resolves the platform so
 // the core handler keeps the contract-only seam.
@@ -142,6 +144,11 @@ func (s *Server) listPrograms(
 	if input.Sort != "" && !query.ValidSort(input.Sort) {
 		res := s.refusedResult(ReasonInvalidVocabulary, platformName, "",
 			fmt.Sprintf("unknown sort %q; valid values: age, handle, name", input.Sort))
+		return res, nil
+	}
+	if input.Limit < 0 {
+		res := s.refusedResult(ReasonInvalidInput, platformName, "",
+			fmt.Sprintf("limit must be at least 1, got %d", input.Limit))
 		return res, nil
 	}
 	result, err := s.service().Programs(ctx, platformName, query.ProgramFilters{
@@ -201,11 +208,18 @@ func (s *Server) queryFailure(err error, platform, handle string) *mcp.CallToolR
 	case errors.Is(err, query.ErrUnknownProgram):
 		return s.refusedResult(ReasonUnknownProgram, platform, handle,
 			fmt.Sprintf("no program %q on %s", handle, platform))
+	case errors.Is(err, query.ErrPlatformDisabled):
+		return s.refusedResult(ReasonInvalidInput, platform, handle,
+			fmt.Sprintf("platform %q is disabled in config", platform))
+	case errors.Is(err, query.ErrInvalidVocabulary):
+		return s.refusedResult(ReasonInvalidVocabulary, platform, handle, err.Error())
 	case errors.Is(err, query.ErrInvalidHandle):
 		return s.refusedResult(ReasonInvalidInput, platform, handle,
 			fmt.Sprintf("invalid program handle %q", handle))
 	case errors.Is(err, query.ErrInvalidInput):
 		return s.refusedResult(ReasonInvalidInput, platform, handle, err.Error())
+	case errors.Is(err, query.ErrStorage):
+		return s.failedStorage(err, platform, handle)
 	}
 	return s.platformFailure(err, platform, handle)
 }

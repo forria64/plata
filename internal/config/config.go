@@ -215,7 +215,8 @@ func (c *Config) Validate() error {
 		errs = append(errs, fmt.Errorf(
 			"tui.theme_name must match %s, got %q", themeNamePattern, c.TUI.ThemeName))
 	}
-	if c.TUI.SSHEnabled {
+	serviceEnabled := c.TUI.Enabled && c.TUI.SSHEnabled
+	if serviceEnabled {
 		host, portText, err := net.SplitHostPort(c.TUI.SSHListen)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("tui.ssh_listen %q is not host:port", c.TUI.SSHListen))
@@ -229,9 +230,9 @@ func (c *Config) Validate() error {
 					"tui.ssh_listen host must be loopback while SSH auth is disabled, got %q", host))
 			}
 		}
-	}
-	if _, err := HostKeyPath(c.TUI.SSHHostKeyPath); err != nil {
-		errs = append(errs, fmt.Errorf("tui.%w", err))
+		if _, err := HostKeyPath(c.TUI.SSHHostKeyPath); err != nil {
+			errs = append(errs, fmt.Errorf("tui.%w", err))
+		}
 	}
 
 	if len(errs) > 0 {

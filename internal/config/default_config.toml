@@ -22,7 +22,8 @@ enabled = true
 # no subcommand. An explicit `plata tui` runs regardless.
 enabled = true
 
-# auto | light | dark; auto asks the terminal for its background color.
+# auto | light | dark; auto asks the terminal for its background color and
+# falls back to light.
 theme = "auto"
 
 # Theme file selected from <config dir>/themes/<theme_name>.toml; the
@@ -55,9 +56,9 @@ default_limit = 50
 
 [h1]
 
-# The platform participates in list_platforms and tool registration.
-# Set false to keep it listed (unprobed, detail "disabled") without
-# registering its tools.
+# The platform participates in list_platforms and live reads.
+# Set false to keep it listed (unprobed, detail "disabled") while reads
+# refuse with invalid_input.
 enabled = true
 
 # Per-request HTTP timeout.

@@ -2,9 +2,9 @@
 // browser.
 //
 // Startup: resolve paths, seed the config tree, load the config and the
-// secrets file, open the shared database, upsert the platform rows,
-// build the platform registry, then run enabled services or the
-// requested subcommand.
+// secrets file, open the shared database, build the platform registry,
+// upsert the platform rows, then run enabled services or the requested
+// subcommand.
 package main
 
 import (
@@ -34,9 +34,22 @@ const usageText = "usage: plata [tui|help]\n\n" +
 	"  plata tui   run the local terminal browser\n" +
 	"  plata help  show this help (-h and --help are aliases)\n"
 
+type usageError struct {
+	message string
+}
+
+func (e usageError) Error() string {
+	return e.message
+}
+
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
-		fmt.Fprintf(os.Stderr, "plata: %v\n", err)
+		var usageErr usageError
+		if errors.As(err, &usageErr) {
+			fmt.Fprintf(os.Stderr, "plata: %s\n%s", usageErr.message, usageText)
+		} else {
+			fmt.Fprintf(os.Stderr, "plata: %v\n", err)
+		}
 		os.Exit(1)
 	}
 }
@@ -49,24 +62,23 @@ func run(args []string, stdout io.Writer) error {
 	switch args[0] {
 	case "tui":
 		if len(args[1:]) > 0 {
-			return fmt.Errorf("tui takes no arguments\n%s", usageText)
+			return usageError{message: "tui takes no arguments"}
 		}
 		return runTUI(logger)
 	case "help", "-h", "--help":
 		if len(args[1:]) > 0 {
-			return fmt.Errorf("help takes no arguments\n%s", usageText)
+			return usageError{message: "help takes no arguments"}
 		}
 		_, err := fmt.Fprint(stdout, usageText)
 		return err
 	default:
-		return fmt.Errorf("unknown command %q\n%s", args[0], usageText)
+		return usageError{message: fmt.Sprintf("unknown command %q", args[0])}
 	}
 }
 
 type bootstrapped struct {
 	paths    config.Paths
 	cfg      *config.Config
-	store    *store.Store
 	shared   *store.SharedDB
 	registry *platforms.Registry
 	enabled  map[string]bool
@@ -109,7 +121,7 @@ func bootstrap() (*bootstrapped, error) {
 		}
 	}
 	return &bootstrapped{
-		paths: paths, cfg: cfg, store: st, shared: shared,
+		paths: paths, cfg: cfg, shared: shared,
 		registry: registry, enabled: enabled,
 	}, nil
 }
@@ -121,7 +133,7 @@ func (b *bootstrapped) close() {
 func newQueryService(boot *bootstrapped) *query.Service {
 	return query.NewService(
 		boot.registry, boot.enabled,
-		query.NewCache(boot.store, boot.cfg.Cache.TTLHours),
+		query.NewCache(boot.shared, boot.cfg.Cache.TTLHours),
 		query.OptionsFromConfig(boot.cfg),
 	)
 }
@@ -145,8 +157,9 @@ func tuiThemeSpec(theme config.ThemeFile) tui.ThemeSpec {
 		return tui.ThemeColors{
 			Text: convertToken(colors.Text), Muted: convertToken(colors.Muted),
 			Accent: convertToken(colors.Accent), Link: convertToken(colors.Link),
-			Info: convertToken(colors.Info), Success: convertToken(colors.Success),
-			Warning: convertToken(colors.Warning), Error: convertToken(colors.Error),
+			Meta: convertToken(colors.Meta), Info: convertToken(colors.Info),
+			Success: convertToken(colors.Success), Warning: convertToken(colors.Warning),
+			Error: convertToken(colors.Error),
 		}
 	}
 	return tui.ThemeSpec{Light: convert(theme.Light), Dark: convert(theme.Dark)}
@@ -182,13 +195,11 @@ func runServices(logger *slog.Logger) error {
 		background []service
 		sshService *tuiSSHService
 	)
+	serverService := newQueryService(boot)
 	if mcpEnabled {
 		serverInstance := &server.Server{
-			Registry: boot.registry,
-			Enabled:  boot.enabled,
-			Cache:    query.NewCache(boot.store, boot.cfg.Cache.TTLHours),
-			Config:   boot.cfg,
-			Logger:   logger,
+			Service: serverService,
+			Logger:  logger,
 		}
 		mcpServer := mcp.NewServer(
 			&mcp.Implementation{Name: "plata", Version: version}, nil)
@@ -198,7 +209,7 @@ func runServices(logger *slog.Logger) error {
 		}}
 	}
 	if sshEnabled {
-		sshService, err = newTUISSHService(boot, logger)
+		sshService, err = newTUISSHService(boot, serverService, logger)
 		if err != nil {
 			return err
 		}
@@ -216,10 +227,15 @@ func runServices(logger *slog.Logger) error {
 		context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var wait sync.WaitGroup
+	var backgroundErr error
+	var backgroundErrOnce sync.Once
 	for _, lane := range background {
 		wait.Go(func() {
 			if err := lane.run(runCtx); err != nil {
-				logger.Warn("background service stopped", "service", lane.name, "error", err)
+				backgroundErrOnce.Do(func() {
+					backgroundErr = fmt.Errorf("running %s: %w", lane.name, err)
+				})
+				stop()
 			}
 		})
 	}
@@ -229,6 +245,9 @@ func runServices(logger *slog.Logger) error {
 	wait.Wait()
 	if runErr != nil && !errors.Is(runErr, context.Canceled) {
 		return fmt.Errorf("running %s: %w", foreground.name, runErr)
+	}
+	if backgroundErr != nil && !errors.Is(backgroundErr, context.Canceled) {
+		return backgroundErr
 	}
 	return nil
 }
@@ -240,9 +259,15 @@ func runTUI(logger *slog.Logger) error {
 	}
 	defer boot.close()
 
-	service := newQueryService(boot)
+	queryService := newQueryService(boot)
 	logger.Info("plata ready", "mode", "tui")
-	program := tea.NewProgram(tui.NewModel(service, buildTUIOptions(boot.cfg)))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	options := buildTUIOptions(boot.cfg)
+	options.Context = ctx
+	model := tui.NewModel(queryService, options)
+	defer model.Close()
+	program := tea.NewProgram(model, tea.WithContext(ctx))
 	if _, err := program.Run(); err != nil {
 		return fmt.Errorf("running TUI: %w", err)
 	}

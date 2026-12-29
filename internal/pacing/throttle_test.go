@@ -11,7 +11,7 @@ import (
 
 func TestThrottleFloorsBurstAtOne(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		throttle := NewThrottle(2, 0, 0)
+		throttle := NewThrottle(2, 0)
 		ctx := context.Background()
 		start := time.Now()
 		if err := throttle.Wait(ctx); err != nil {
@@ -31,7 +31,7 @@ func TestThrottleFloorsBurstAtOne(t *testing.T) {
 
 func TestThrottleBurstAllowsConfiguredRequests(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		throttle := NewThrottle(1, 2, 0)
+		throttle := NewThrottle(1, 2)
 		ctx := context.Background()
 		start := time.Now()
 		for i := 0; i < 2; i++ {
@@ -51,27 +51,9 @@ func TestThrottleBurstAllowsConfiguredRequests(t *testing.T) {
 	})
 }
 
-func TestThrottleJitterWidensDelay(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		throttle := NewThrottle(2, 1, 0.5)
-		ctx := context.Background()
-		if err := throttle.Wait(ctx); err != nil {
-			t.Fatalf("first Wait: %v", err)
-		}
-		start := time.Now()
-		if err := throttle.Wait(ctx); err != nil {
-			t.Fatalf("second Wait: %v", err)
-		}
-		elapsed := time.Since(start)
-		if elapsed < 500*time.Millisecond || elapsed > 750*time.Millisecond {
-			t.Fatalf("jittered Wait elapsed = %v, want within [500ms, 750ms]", elapsed)
-		}
-	})
-}
-
 func TestThrottleWaitHonorsContextDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		throttle := NewThrottle(1, 1, 0)
+		throttle := NewThrottle(1, 1)
 		if err := throttle.Wait(context.Background()); err != nil {
 			t.Fatalf("first Wait: %v", err)
 		}
@@ -89,7 +71,7 @@ func TestThrottleWaitHonorsContextDeadline(t *testing.T) {
 }
 
 func TestThrottleWaitReturnsCanceledContext(t *testing.T) {
-	throttle := NewThrottle(1, 1, 0)
+	throttle := NewThrottle(1, 1)
 	if err := throttle.Wait(context.Background()); err != nil {
 		t.Fatalf("first Wait: %v", err)
 	}
@@ -102,7 +84,7 @@ func TestThrottleWaitReturnsCanceledContext(t *testing.T) {
 
 func TestThrottleSerializesConcurrentWaiters(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		throttle := NewThrottle(2, 1, 0)
+		throttle := NewThrottle(2, 1)
 		start := time.Now()
 		var waitGroup sync.WaitGroup
 		for i := 0; i < 2; i++ {
@@ -115,6 +97,34 @@ func TestThrottleSerializesConcurrentWaiters(t *testing.T) {
 		waitGroup.Wait()
 		if elapsed := time.Since(start); elapsed != 500*time.Millisecond {
 			t.Fatalf("concurrent Wait elapsed = %v, want 500ms", elapsed)
+		}
+	})
+}
+
+func TestThrottleCanceledWaiterIsNotBlockedByActiveWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		throttle := NewThrottle(1, 1)
+		if err := throttle.Wait(context.Background()); err != nil {
+			t.Fatalf("first Wait: %v", err)
+		}
+		activeDone := make(chan error, 1)
+		go func() {
+			activeDone <- throttle.Wait(context.Background())
+		}()
+		synctest.Wait()
+
+		waitCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		err := throttle.Wait(waitCtx)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("waiter error = %v, want context.DeadlineExceeded", err)
+		}
+		if elapsed := time.Since(start); elapsed != 50*time.Millisecond {
+			t.Fatalf("waiter elapsed = %v, want 50ms", elapsed)
+		}
+		if err := <-activeDone; err != nil {
+			t.Fatalf("active Wait: %v", err)
 		}
 	})
 }

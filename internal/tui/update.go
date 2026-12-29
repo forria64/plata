@@ -15,12 +15,12 @@ import (
 func (m *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if _, ok := msg.(spinner.TickMsg); ok {
 		if !m.needsSpinner() {
-			m.spinning = false
+			m.isSpinning = false
 			return m, nil
 		}
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
-		m.spinning = true
+		m.isSpinning = true
 		if cmd == nil && m.needsSpinner() {
 			cmd = m.spinner.Tick
 		}
@@ -28,12 +28,12 @@ func (m *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	model, cmd := m.update(msg)
 	if m.needsSpinner() {
-		if !m.spinning {
-			m.spinning = true
+		if !m.isSpinning {
+			m.isSpinning = true
 			cmd = tea.Batch(cmd, m.spinner.Tick)
 		}
 	} else {
-		m.spinning = false
+		m.isSpinning = false
 	}
 	return model, cmd
 }
@@ -44,13 +44,25 @@ func (m *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = typed.Width
 		m.height = typed.Height
 		m.clampCursors()
+		m.clampROEOffset()
+		m.clampHelpOffset()
+		return m, nil
+	case tea.BackgroundColorMsg:
+		if m.themeMode == "auto" {
+			m.isDark = typed.IsDark()
+			m.theme = newThemeFromSpec(m.themeSpec, m.isDark, m.isPlain)
+		}
 		return m, nil
 	case tea.KeyPressMsg:
 		return m, m.handleKey(typed)
 	case platformsLoadedMsg:
-		applyLoaded(&m.platforms, typed.gen, typed.data, typed.err, typed.at)
+		if !applyLoaded(&m.platforms, typed.generation, typed.data, typed.err, typed.updatedAt) {
+			return m, nil
+		}
 		if typed.err != nil {
 			m.addError(typed.err.Error())
+		} else {
+			m.clearAlert()
 		}
 		m.clampCursors()
 		return m, nil
@@ -58,22 +70,29 @@ func (m *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if typed.platform != m.platform {
 			return m, nil
 		}
-		applyLoaded(&m.programs, typed.gen, typed.data, typed.err, typed.at)
+		if !applyLoaded(&m.programs, typed.generation, typed.data, typed.err, typed.updatedAt) {
+			return m, nil
+		}
 		if typed.err != nil {
 			m.addError(typed.err.Error())
+		} else {
+			m.clearAlert()
 		}
-		m.programCursor = 0
-		m.programOffset = 0
+		m.ensureProgramWindow()
 		return m, nil
 	case roeLoadedMsg:
 		if typed.platform != m.platform || typed.handle != m.handle {
 			return m, nil
 		}
-		applyLoaded(&m.roe, typed.gen, typed.data, typed.err, typed.at)
+		if !applyLoaded(&m.roe, typed.generation, typed.data, typed.err, typed.updatedAt) {
+			return m, nil
+		}
 		if typed.err != nil {
 			m.addError(typed.err.Error())
+		} else {
+			m.clearAlert()
 		}
-		m.roeOffset = 0
+		m.clampROEOffset()
 		return m, nil
 	}
 	return m, nil
@@ -89,9 +108,6 @@ func (m *App) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	if msg.String() == "ctrl+c" {
 		return m.quit()
 	}
-	if m.toast != "" {
-		m.toast = ""
-	}
 	if m.overlay == overlayHelp {
 		switch {
 		case msg.String() == "esc" || msg.String() == "?" || msg.String() == "enter":
@@ -104,13 +120,13 @@ func (m *App) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 			m.helpOffset++
 		case key.Matches(msg, m.keys.Home):
 			m.helpOffset = 0
+		case key.Matches(msg, m.keys.End):
+			m.helpOffset = len(m.keys.entries())
 		}
-		if m.helpOffset < 0 {
-			m.helpOffset = 0
-		}
+		m.clampHelpOffset()
 		return nil
 	}
-	if m.filterEditing {
+	if m.isFilterEditing {
 		return m.handleFilterInput(msg)
 	}
 	if key.Matches(msg, m.keys.Quit) {
@@ -134,7 +150,7 @@ func (m *App) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 
 func (m *App) handlePlatformKey(msg tea.KeyPressMsg) tea.Cmd {
 	rows := m.visiblePlatforms()
-	visible := m.layout()
+	visible := m.listRowSlots()
 	switch {
 	case key.Matches(msg, m.keys.Up):
 		m.platformCursor = clampCursor(m.platformCursor-1, len(rows))
@@ -178,7 +194,7 @@ func (m *App) handlePlatformKey(msg tea.KeyPressMsg) tea.Cmd {
 
 func (m *App) handleProgramKey(msg tea.KeyPressMsg) tea.Cmd {
 	rows := m.visiblePrograms()
-	visible := m.layout()
+	visible := m.listRowSlots()
 	switch {
 	case key.Matches(msg, m.keys.Up):
 		m.programCursor = clampCursor(m.programCursor-1, len(rows))
@@ -193,12 +209,17 @@ func (m *App) handleProgramKey(msg tea.KeyPressMsg) tea.Cmd {
 	case key.Matches(msg, m.keys.End):
 		m.programCursor = clampCursor(len(rows)-1, len(rows))
 	case key.Matches(msg, m.keys.Filter):
-		m.filterEditing = true
+		m.isFilterEditing = true
 		m.filterInput = m.filter
 	case key.Matches(msg, m.keys.Clear):
+		if m.filter == "" && m.filterInput == "" {
+			return nil
+		}
 		m.filter = ""
 		m.filterInput = ""
-		m.clampCursors()
+		m.programCursor = 0
+		m.programOffset = 0
+		return m.reloadPrograms()
 	case key.Matches(msg, m.keys.Refresh):
 		return m.reloadPrograms()
 	case key.Matches(msg, m.keys.Back):
@@ -212,11 +233,12 @@ func (m *App) handleProgramKey(msg tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		m.handle = row.Handle
+		m.roeOffset = 0
 		m.screen = screenROE
 		m.roe = loadState[query.ROEView]{status: loadLoading}
-		gen := m.nextGen()
-		m.roe.gen = gen
-		return loadROECmd(m.readContext(), m.svc, m.platform, m.handle, gen)
+		generation := m.nextGeneration()
+		m.roe.generation = generation
+		return loadROECmd(m.readContext(), m.service, m.platform, m.handle, generation)
 	}
 	m.ensureProgramWindow()
 	return nil
@@ -226,40 +248,38 @@ func (m *App) handleROEKey(msg tea.KeyPressMsg) tea.Cmd {
 	switch {
 	case key.Matches(msg, m.keys.Back):
 		m.screen = screenPrograms
+		m.ensureProgramWindow()
 	case key.Matches(msg, m.keys.Refresh):
 		return m.handleROERefresh()
 	case key.Matches(msg, m.keys.Up):
-		if m.roeOffset > 0 {
-			m.roeOffset--
-		}
+		m.roeOffset--
 	case key.Matches(msg, m.keys.Down):
 		m.roeOffset++
 	case key.Matches(msg, m.keys.PageUp):
-		m.roeOffset -= m.layout()
-		if m.roeOffset < 0 {
-			m.roeOffset = 0
-		}
+		m.roeOffset -= m.bodyHeight()
 	case key.Matches(msg, m.keys.PageDown):
-		m.roeOffset += m.layout()
+		m.roeOffset += m.bodyHeight()
 	case key.Matches(msg, m.keys.Home):
 		m.roeOffset = 0
+	case key.Matches(msg, m.keys.End):
+		m.roeOffset = len(m.roeLines())
 	}
+	m.clampROEOffset()
 	return nil
 }
 
 func (m *App) handleFilterInput(msg tea.KeyPressMsg) tea.Cmd {
 	switch msg.String() {
 	case "esc":
-		m.filterEditing = false
+		m.isFilterEditing = false
 		m.filterInput = m.filter
 		return nil
 	case "enter":
 		m.filter = sanitizeText(strings.TrimSpace(m.filterInput))
-		m.filterEditing = false
+		m.isFilterEditing = false
 		m.programCursor = 0
 		m.programOffset = 0
-		m.clampCursors()
-		return nil
+		return m.reloadPrograms()
 	case "backspace":
 		m.filterInput = trimLastRune(m.filterInput)
 		return nil
@@ -272,24 +292,25 @@ func (m *App) handleFilterInput(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 func (m *App) reloadPlatforms() tea.Cmd {
-	gen := m.nextGen()
-	beginLoad(&m.platforms, gen)
-	return loadPlatformsCmd(m.readContext(), m.svc, gen)
+	generation := m.nextGeneration()
+	beginLoad(&m.platforms, generation)
+	return loadPlatformsCmd(m.readContext(), m.service, generation)
 }
 
 func (m *App) reloadPrograms() tea.Cmd {
-	gen := m.nextGen()
-	beginLoad(&m.programs, gen)
-	return loadProgramsCmd(m.readContext(), m.svc, m.platform, query.ProgramFilters{
-		Sort:  query.SortAge,
-		Limit: -1,
-	}, gen)
+	generation := m.nextGeneration()
+	beginLoad(&m.programs, generation)
+	return loadProgramsCmd(m.readContext(), m.service, m.platform, query.ProgramFilters{
+		Query:     m.filter,
+		Sort:      query.SortAge,
+		Unlimited: true,
+	}, generation)
 }
 
 func (m *App) handleROERefresh() tea.Cmd {
-	gen := m.nextGen()
-	beginLoad(&m.roe, gen)
-	return loadROECmd(m.readContext(), m.svc, m.platform, m.handle, gen)
+	generation := m.nextGeneration()
+	beginLoad(&m.roe, generation)
+	return loadROECmd(m.readContext(), m.service, m.platform, m.handle, generation)
 }
 
 func trimLastRune(value string) string {
@@ -300,29 +321,64 @@ func trimLastRune(value string) string {
 	return string(runes[:len(runes)-1])
 }
 
-func beginLoad[T any](state *loadState[T], gen uint64) {
-	state.gen = gen
+func beginLoad[T any](state *loadState[T], generation uint64) {
+	state.generation = generation
 	state.err = nil
-	state.stale = false
+	state.isStale = false
 	state.status = loadLoading
 }
 
-func applyLoaded[T any](state *loadState[T], gen uint64, data T, err error, at time.Time) {
-	if state.gen != gen {
-		return
+func applyLoaded[T any](
+	state *loadState[T], generation uint64, data T, err error, updatedAt time.Time,
+) bool {
+	if state.generation != generation {
+		return false
 	}
 	if err != nil {
-		state.stale = state.hasData
+		state.isStale = state.hasData
 		state.status = loadError
 		state.err = err
-		return
+		return true
 	}
 	state.data = data
 	state.hasData = true
 	state.status = loadLoaded
 	state.err = nil
-	state.stale = false
-	state.at = at
+	state.isStale = false
+	state.updatedAt = updatedAt
+	return true
+}
+
+func (m *App) clampROEOffset() {
+	lines := len(m.roeLines())
+	visible := m.bodyHeight()
+	maxOffset := lines - visible
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
+	if m.roeOffset > maxOffset {
+		m.roeOffset = maxOffset
+	}
+	if m.roeOffset < 0 {
+		m.roeOffset = 0
+	}
+}
+
+func (m *App) clampHelpOffset() {
+	visible := m.height - 3
+	if visible < 1 {
+		visible = 1
+	}
+	maxOffset := len(m.keys.entries()) - visible
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
+	if m.helpOffset > maxOffset {
+		m.helpOffset = maxOffset
+	}
+	if m.helpOffset < 0 {
+		m.helpOffset = 0
+	}
 }
 
 func (m *App) addWarning(text string) {
@@ -334,5 +390,9 @@ func (m *App) addError(text string) {
 }
 
 func (m *App) addAlert(level alertLevel, text string) {
-	m.alerts = append(m.alerts, alert{level: level, text: text})
+	m.alert = &alert{level: level, text: text}
+}
+
+func (m *App) clearAlert() {
+	m.alert = nil
 }

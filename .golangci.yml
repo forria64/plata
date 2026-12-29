@@ -37,7 +37,7 @@ linters:
           - gosec
       # G301 excluded for the config tree only: it holds no credentials
       # (secrets live in the separate 0600 file) and no engagement data.
-      # The store's data and log directories are 0700 and pass gosec.
+      # The store's shared data directory is 0700 and pass gosec.
       - path: internal/config/paths\.go
         linters:
           - gosec
@@ -54,11 +54,6 @@ linters:
         linters:
           - gosec
         text: 'G304'
-      # G404: jitter is a pacing decision, not security randomness;
-      # crypto/rand would be wrong here.
-      - linters:
-          - gosec
-        text: 'G404'
 
 formatters:
   enable:

@@ -21,8 +21,8 @@ import (
 // platform+handle (ROE documents). A failed refresh never purges or
 // degrades the cache; the error surfaces and the old rows stay.
 type Cache struct {
-	store *store.Store
-	ttl   time.Duration
+	db  *store.SharedDB
+	ttl time.Duration
 	// Now is the clock seam (tests inject a fixed clock).
 	Now func() time.Time
 
@@ -31,10 +31,11 @@ type Cache struct {
 	roeLocks     map[string]*sync.Mutex
 }
 
-// NewCache builds the cache with the configured TTL.
-func NewCache(st *store.Store, ttlHours int) *Cache {
+// NewCache builds the cache over an already-open shared database with
+// the configured TTL.
+func NewCache(db *store.SharedDB, ttlHours int) *Cache {
 	return &Cache{
-		store:        st,
+		db:           db,
 		ttl:          time.Duration(ttlHours) * time.Hour,
 		Now:          time.Now,
 		programLocks: map[string]*sync.Mutex{},
@@ -89,20 +90,14 @@ func (c *Cache) Programs(ctx context.Context, platform platforms.Platform) (
 	lock.Lock()
 	defer lock.Unlock()
 
-	db, err := c.store.OpenShared(ctx)
+	fetchedAt, err := c.db.OldestProgramFetch(ctx, platform.Name())
 	if err != nil {
-		return ProgramsResult{}, fmt.Errorf("opening shared db: %w", err)
-	}
-	defer func() { _ = db.Close() }()
-
-	fetchedAt, err := db.OldestProgramFetch(ctx, platform.Name())
-	if err != nil {
-		return ProgramsResult{}, fmt.Errorf("reading freshness: %w", err)
+		return ProgramsResult{}, fmt.Errorf("%w: reading freshness: %w", ErrStorage, err)
 	}
 	if c.fresh(fetchedAt) {
-		rows, listErr := db.ListPrograms(ctx, platform.Name())
+		rows, listErr := c.db.ListPrograms(ctx, platform.Name())
 		if listErr != nil {
-			return ProgramsResult{}, fmt.Errorf("listing programs: %w", listErr)
+			return ProgramsResult{}, fmt.Errorf("%w: listing programs: %w", ErrStorage, listErr)
 		}
 		return ProgramsResult{Rows: rows, FetchedAt: fetchedAt, Cached: true}, nil
 	}
@@ -130,8 +125,8 @@ func (c *Cache) Programs(ctx context.Context, platform platforms.Platform) (
 			FetchedAt:          fetchedAt,
 		})
 	}
-	if err := db.ReplacePrograms(ctx, platform.Name(), rows, fetchedAt); err != nil {
-		return ProgramsResult{}, fmt.Errorf("replacing programs: %w", err)
+	if err := c.db.ReplacePrograms(ctx, platform.Name(), rows, fetchedAt); err != nil {
+		return ProgramsResult{}, fmt.Errorf("%w: replacing programs: %w", ErrStorage, err)
 	}
 	return ProgramsResult{Rows: rows, FetchedAt: fetchedAt, Cached: false}, nil
 }
@@ -146,21 +141,14 @@ func (c *Cache) ROE(ctx context.Context, platform platforms.Platform, handle str
 	lock.Lock()
 	defer lock.Unlock()
 
-	db, err := c.store.OpenShared(ctx)
-	if err != nil {
-		return ROEResult{}, fmt.Errorf("opening shared db: %w", err)
-	}
-	defer func() { _ = db.Close() }()
-
-	row, err := db.GetROE(ctx, platform.Name(), handle)
+	row, err := c.db.GetROE(ctx, platform.Name(), handle)
 	switch {
 	case err == nil && c.fresh(row.FetchedAt):
 		return ROEResult{Row: row, Cached: true}, nil
 	case err == nil || errors.Is(err, sql.ErrNoRows):
-		// A miss and a stale row both read as refetch; a decode or
-		// scan error also degrades to refetch rather than surfacing.
+		// A miss and a stale row both read as refetch.
 	default:
-		return ROEResult{}, fmt.Errorf("reading cached roe: %w", err)
+		return ROEResult{}, fmt.Errorf("%w: reading cached roe: %w", ErrStorage, err)
 	}
 
 	document, err := platform.ROE(ctx, handle)
@@ -170,10 +158,10 @@ func (c *Cache) ROE(ctx context.Context, platform platforms.Platform, handle str
 	fetchedAt := c.Now().UTC().Format(time.RFC3339)
 	stored, err := storeROE(document, fetchedAt)
 	if err != nil {
-		return ROEResult{}, err
+		return ROEResult{}, fmt.Errorf("%w: %w", ErrStorage, err)
 	}
-	if err := db.UpsertROE(ctx, stored); err != nil {
-		return ROEResult{}, fmt.Errorf("caching roe: %w", err)
+	if err := c.db.UpsertROE(ctx, stored); err != nil {
+		return ROEResult{}, fmt.Errorf("%w: caching roe: %w", ErrStorage, err)
 	}
 	return ROEResult{Row: stored, Cached: false}, nil
 }

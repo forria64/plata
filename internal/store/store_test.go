@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"path/filepath"
 	"testing"
 )
 
@@ -154,6 +156,72 @@ func TestROECacheRoundTrip(t *testing.T) {
 	}
 	if got.PolicyJSON == nil || *got.PolicyJSON != "out of scope: none" {
 		t.Fatalf("policy lost: %+v", got.PolicyJSON)
+	}
+}
+
+func TestOpenSharedMigratesLegacyROESchema(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "plata.db")
+	legacy, err := sql.Open("sqlite", dsn(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.ExecContext(context.Background(), `
+		CREATE TABLE schema_version (version INTEGER NOT NULL);
+		INSERT INTO schema_version (version) VALUES (1);
+		CREATE TABLE roe_cache (
+			platform        TEXT NOT NULL,
+			handle          TEXT NOT NULL,
+			meta_json       TEXT NOT NULL,
+			scope_json      TEXT NOT NULL,
+			hacktivity_json TEXT NOT NULL,
+			policy_json     TEXT,
+			fetched_at      TEXT NOT NULL,
+			PRIMARY KEY (platform, handle)
+		);
+	`); err != nil {
+		t.Fatalf("create legacy schema: %v", err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := st.OpenShared(context.Background())
+	if err != nil {
+		t.Fatalf("OpenShared on legacy schema: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	rows, err := db.db.QueryContext(context.Background(), `PRAGMA table_info(roe_cache)`)
+	if err != nil {
+		t.Fatalf("inspect roe_cache: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
+			t.Fatal(err)
+		}
+		if name == "hacktivity_json" {
+			t.Fatal("legacy hacktivity_json column survived migration")
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	var version int
+	if err := db.db.QueryRowContext(context.Background(),
+		`SELECT version FROM schema_version`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != sharedSchemaVersion {
+		t.Fatalf("schema version = %d, want %d", version, sharedSchemaVersion)
 	}
 }
 

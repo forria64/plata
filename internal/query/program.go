@@ -67,6 +67,8 @@ type ProgramFilters struct {
 	StartedBefore   string
 	Sort            string
 	Limit           int
+	// Unlimited returns every matching row and ignores Limit.
+	Unlimited bool
 }
 
 // FilterPrograms applies the filters and sort, returning the filtered

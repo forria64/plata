@@ -22,7 +22,7 @@ const baseURL = "https://api.hackerone.com"
 const maxBodyBytes = 32 << 20
 
 // userAgent identifies the server to the API.
-const userAgent = "github.com/forria/plata (bug-bounty-engagement-logging)"
+const userAgent = "github.com/forria/plata"
 
 // H1Platform is the HackerOne implementation of Platform. Everything
 // vendor-specific lives here: basic auth, page-number pagination, the
@@ -48,7 +48,7 @@ func NewH1(cfg config.H1Config, creds config.H1Secret) *H1Platform {
 		cfg:       cfg,
 		creds:     creds,
 		baseURL:   baseURL,
-		scopePace: pacing.NewThrottle(1/pace.Seconds(), 1, 0),
+		scopePace: pacing.NewThrottle(1/pace.Seconds(), 1),
 	}
 }
 

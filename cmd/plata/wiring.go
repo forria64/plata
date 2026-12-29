@@ -3,8 +3,8 @@ package main
 import (
 	"fmt"
 
-	"github.com/forria/plata/internal/config"
-	"github.com/forria/plata/internal/platforms"
+	"github.com/forria64/plata/internal/config"
+	"github.com/forria64/plata/internal/platforms"
 )
 
 // wirePlatforms constructs the concrete platform set and the enabled

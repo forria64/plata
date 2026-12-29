@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/forria/plata/internal/store"
+	"github.com/forria64/plata/internal/store"
 )
 
 func programRows() []store.ProgramRow {

@@ -3,7 +3,7 @@
 // read defaults so the MCP tool layer renders one contract.
 package query
 
-import "github.com/forria/plata/internal/config"
+import "github.com/forria64/plata/internal/config"
 
 // Options carries the configured read limits shared by all presenters.
 type Options struct {

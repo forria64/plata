@@ -20,9 +20,9 @@ import (
 	wishbt "charm.land/wish/v2/bubbletea"
 	"github.com/charmbracelet/keygen"
 
-	"github.com/forria/plata/internal/config"
-	"github.com/forria/plata/internal/query"
-	"github.com/forria/plata/internal/tui"
+	"github.com/forria64/plata/internal/config"
+	"github.com/forria64/plata/internal/query"
+	"github.com/forria64/plata/internal/tui"
 )
 
 type tuiSSHService struct {

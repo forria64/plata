@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Guidance for AI agents working in this repository.
-The module is `github.com/forria/plata`, a Go MCP stdio server for read-only bug bounty program data. Code paths in this file are relative to the workspace root.
+The module is `github.com/forria64/plata`, a Go MCP stdio server for read-only bug bounty program data. Code paths in this file are relative to the workspace root.
 
 ## Commands
 

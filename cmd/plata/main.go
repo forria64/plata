@@ -21,12 +21,12 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/forria/plata/internal/config"
-	"github.com/forria/plata/internal/platforms"
-	"github.com/forria/plata/internal/query"
-	"github.com/forria/plata/internal/server"
-	"github.com/forria/plata/internal/store"
-	"github.com/forria/plata/internal/tui"
+	"github.com/forria64/plata/internal/config"
+	"github.com/forria64/plata/internal/platforms"
+	"github.com/forria64/plata/internal/query"
+	"github.com/forria64/plata/internal/server"
+	"github.com/forria64/plata/internal/store"
+	"github.com/forria64/plata/internal/tui"
 )
 
 const usageText = "usage: plata [tui|help]\n\n" +
@@ -281,4 +281,4 @@ func runTUI(logger *slog.Logger) error {
 }
 
 // version is the reported server version.
-const version = "2.0.0"
+const version = "3.0.0"

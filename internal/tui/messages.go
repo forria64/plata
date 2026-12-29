@@ -3,7 +3,7 @@ package tui
 import (
 	"time"
 
-	"github.com/forria/plata/internal/query"
+	"github.com/forria64/plata/internal/query"
 )
 
 type platformsLoadedMsg struct {

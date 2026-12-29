@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/forria/plata/internal/platforms"
-	"github.com/forria/plata/internal/query"
+	"github.com/forria64/plata/internal/platforms"
+	"github.com/forria64/plata/internal/query"
 )
 
 // cacheHarness builds the cache against a temp store and a fake

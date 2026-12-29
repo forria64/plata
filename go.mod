@@ -1,4 +1,4 @@
-module github.com/forria/plata
+module github.com/forria64/plata
 
 go 1.26.0
 

@@ -11,10 +11,10 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/forria/plata/internal/config"
-	"github.com/forria/plata/internal/platforms"
-	"github.com/forria/plata/internal/query"
-	"github.com/forria/plata/internal/store"
+	"github.com/forria64/plata/internal/config"
+	"github.com/forria64/plata/internal/platforms"
+	"github.com/forria64/plata/internal/query"
+	"github.com/forria64/plata/internal/store"
 )
 
 // harness wires a full server against a temp store and one fake

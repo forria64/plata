@@ -85,7 +85,7 @@ The whole affair takes three moves.
 One line, straight off GitHub. No clone, no ceremony:
 
 ```
-go install github.com/forria/plata/cmd/plata@latest
+go install github.com/forria64/plata/cmd/plata@latest
 ```
 
 The binary lands in your GOPATH bin as `plata`. Make sure that directory is on
@@ -94,7 +94,7 @@ PATH, or the next step is talking to a ghost.
 The long way, if you like your source where you can see it:
 
 ```
-git clone https://github.com/forria/plata.git
+git clone https://github.com/forria64/plata.git
 cd plata
 go install ./cmd/plata
 ```

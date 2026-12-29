@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/forria/plata/internal/platforms"
+	"github.com/forria64/plata/internal/platforms"
 )
 
 // Sentinel errors the tool boundary maps to its closed refusal and

@@ -6,7 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/forria/plata/internal/query"
+	"github.com/forria64/plata/internal/query"
 )
 
 func runRead[T any](

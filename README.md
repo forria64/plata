@@ -49,7 +49,7 @@ is the entire contract.
 It cannot submit a report. It cannot leave a comment. It cannot
 send so much as a thank-you note. It never writes to a platform.
 Local writes stay on your disk: the SQLite cache, the seeded config
-and theme files, and the loopback SSH host key.
+and theme files, and the loopback SSH host key pair.
 
 If that disappoints you, sit with it. A program-board tool that can
 also trigger stuff has no business being driven by an agent, and the
@@ -75,13 +75,15 @@ all of them in its head at once, so it will actually use them.
   sorted, and the board does not lie. `platform` is the platform
   name from `list_platforms`; an unknown name refuses with
   `unknown_platform`. `query` is a case-insensitive substring on
-  handle and name, `submission_state` matches exactly,
+  handle and name, `submission_state` matches exactly while ignoring case,
   `started_after`/`started_before` are ISO bounds (undated programs
-  drop out when set), and `sort` is `age` (newest first, undated
+  drop out when set; a date-only upper bound includes that whole day), and `sort` is `age` (newest first, undated
   last), `handle`, or `name`. The `count` field is the untruncated
-  match total; `programs` is capped by `limit`. Every row carries
-  the common fields plus `extra`, the raw platform payload, for the
-  questions the common fields did not anticipate.
+  match total; `programs` is capped by `limit` (0 uses the configured
+  default). Every row carries
+  the common fields plus `extra`, the raw platform payload when the
+  platform provides one, for the questions the common fields did not
+  anticipate.
 
 - `fetch_roe(platform, handle)`: the contract. One program's Rules
   of Engagement (ROE) as one document: program meta, the structured
@@ -143,10 +145,11 @@ token = "your-api-token"
 ```
 
 The server refuses to start when an enabled platform's credentials
-are missing, and refuses harder when the file is readable by group
-or others. Both refusals are the design holding the line, not the
-machine being precious. Paranoia is just attention to detail with a
-long memory.
+are missing; the secrets file is optional when no platform is enabled,
+but if present it must pass the same validation. Refused permissions fail
+startup when the file exists. Both refusals are the design holding the
+line, not the machine being precious. Paranoia is just attention to
+detail with a long memory.
 
 **3. Introduce it to your client.**
 
@@ -197,12 +200,13 @@ falls back to light) and theme files live under
 `~/.config/plata/config/themes/` with operator overlays in
 `themes/<name>/*.toml`.
 
-First run writes the fully-commented default config to
-`~/.config/plata/config/default.toml`. Leave it alone or stack on
-it: any other `*.toml` next to it overlays in lexicographic order,
-later files win, and unknown keys kill the startup before the
-misconfiguration can do damage. `PLATA_CONFIG` relocates the whole
-tree, config and secrets together, as a unit.
+Every startup rewrites the fully-commented default config to
+`~/.config/plata/config/default.toml` and the embedded default theme to
+`~/.config/plata/config/themes/default.toml`. Leave the defaults alone
+or stack on them: any other `*.toml` next to the config overlays in
+lexicographic order, later files win, and unknown keys kill the startup
+before the misconfiguration can do damage. `PLATA_CONFIG` relocates the
+whole tree, config and secrets together, as a unit.
 
 ## Storage
 
@@ -211,8 +215,9 @@ One cache database lives under `~/.local/share/plata/`, owner-only at
 
 | Path | Contents |
 |------|----------|
-| `plata.db` | platforms, programs, and the ROE cache (one shared database) |
+| `plata.db` | platforms, program batches, programs, and the ROE cache (one shared database) |
 | `ssh_host_ed25519` | loopback SSH TUI host key, owner-only |
+| `ssh_host_ed25519.pub` | loopback SSH TUI public key, mode 0644 |
 
 ## Tuning
 
@@ -223,13 +228,14 @@ of being silently clamped.
 
 A few numbers are law, so they live in code: the platform rate
 limits (600 general reads and 50 structured-scope reads per minute
-on the HackerOne Hacker API). The pacing floor between scope
-requests (`h1.scope_pace_seconds`, default 1.5) and the hard
-pagination ceiling (`h1.max_pages`) are config knobs whose defaults
-keep you inside that law; exhausting the ceiling stops the run with an
-error instead of handing you a truncated world and wishing you
-luck. Policy is yours to bend. Law is not. The law keeps you off
-the radar, and off the radar is where the long careers happen.
+on the HackerOne Hacker API). General reads use a fixed 600/min token
+bucket. The pacing floor between scope requests
+(`h1.scope_pace_seconds`, default 1.5) must be at least 1.2 seconds so
+structured-scope reads cannot exceed 50/min, and the hard pagination
+ceiling (`h1.max_pages`) stops the run with an error instead of handing
+you a truncated world and wishing you luck. Policy is yours to bend.
+Law is not. The law keeps you off the radar, and off the radar is where
+the long careers happen.
 
 ## Development
 
@@ -267,8 +273,9 @@ plata/
 
 The platforms layer is the thesis. The core knows only the
 contract, so a second bug bounty platform is one file in
-`internal/platforms/`, one section in the secrets file, and one
-line in the wiring. Nothing else in the tree will notice. That is
+`internal/platforms/`, one config section, one secrets section, and
+one line in the wiring. The config and secrets layers must name the
+new platform before wiring can register it. That is
 not extensibility as a buzzword; it is a load-bearing wall, and it
 will hold when you need it at 3 a.m.
 

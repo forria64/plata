@@ -24,31 +24,45 @@ const maxBodyBytes = 32 << 20
 // userAgent identifies the server to the API.
 const userAgent = "github.com/forria/plata"
 
+// Hard API ceilings: 600 general reads and 50 structured-scope reads
+// per minute.
+const generalRequestsPerSecond = 600.0 / 60.0
+
+// waiter is the pacing seam used before API requests.
+type waiter interface {
+	Wait(context.Context) error
+}
+
 // H1Platform is the HackerOne implementation of Platform. Everything
 // vendor-specific lives here: basic auth, page-number pagination, the
-// structured-scope pacing, and the common-field projection.
+// endpoint pacing, and the common-field projection.
 type H1Platform struct {
 	http    *http.Client
 	cfg     config.H1Config
 	creds   config.H1Secret
 	baseURL string
 
+	generalPace waiter
 	// scopePace paces the structured-scope endpoint: 50 requests per
 	// minute.
-	scopePace *pacing.Throttle
+	scopePace waiter
 }
 
 // NewH1 builds the HackerOne platform.
 func NewH1(cfg config.H1Config, creds config.H1Secret) *H1Platform {
 	pace := time.Duration(cfg.ScopePaceSeconds * float64(time.Second))
+	if pace < time.Nanosecond {
+		pace = time.Nanosecond
+	}
 	return &H1Platform{
 		http: &http.Client{
 			Timeout: time.Duration(cfg.RequestTimeoutSeconds * float64(time.Second)),
 		},
-		cfg:       cfg,
-		creds:     creds,
-		baseURL:   baseURL,
-		scopePace: pacing.NewThrottle(1/pace.Seconds(), 1),
+		cfg:         cfg,
+		creds:       creds,
+		baseURL:     baseURL,
+		generalPace: pacing.NewThrottle(generalRequestsPerSecond, 1),
+		scopePace:   pacing.NewThrottle(1/pace.Seconds(), 1),
 	}
 }
 
@@ -60,8 +74,9 @@ func (h *H1Platform) DisplayName() string { return "HACKER ONE" }
 
 // Health verifies the configured credentials live against the reports
 // endpoint. 401/403 means the platform answered but rejected the
-// credentials; any other non-200 is a platform-side condition recorded
-// in the detail. Only a transport failure reads unreachable.
+// credentials; any other HTTP response means the platform is reachable
+// but the probe did not authenticate. Only a transport failure reads
+// unreachable.
 func (h *H1Platform) Health(ctx context.Context) (Health, error) {
 	healthPath := "/v1/hackers/me/reports?page[number]=1&page[size]=1"
 	if _, err := h.get(ctx, healthPath); err != nil {
@@ -69,6 +84,11 @@ func (h *H1Platform) Health(ctx context.Context) (Health, error) {
 		if errors.As(err, &authErr) {
 			return Health{Reachable: true, Authenticated: false,
 				Detail: authErr.Detail}, nil
+		}
+		var statusErr *httpStatusError
+		if errors.As(err, &statusErr) {
+			return Health{Reachable: true, Authenticated: false,
+				Detail: statusErr.Error()}, nil
 		}
 		return Health{Reachable: false, Authenticated: false,
 			Detail: err.Error()}, nil
@@ -194,6 +214,9 @@ func (h *H1Platform) get(ctx context.Context, pathWithQuery string) ([]byte, err
 func (h *H1Platform) getKnown(
 	ctx context.Context, pathWithQuery string, notKnown bool,
 ) ([]byte, error) {
+	if err := h.generalPace.Wait(ctx); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		h.baseURL+pathWithQuery, nil)
 	if err != nil {
@@ -230,8 +253,9 @@ func (h *H1Platform) getKnown(
 				detail = detail[:200]
 			}
 		}
-		return nil, fmt.Errorf("%s: HTTP %d: %s",
-			pathOf(pathWithQuery), res.StatusCode, detail)
+		return nil, &httpStatusError{
+			StatusCode: res.StatusCode, Path: pathOf(pathWithQuery), Detail: detail,
+		}
 	}
 	if readErr != nil {
 		return nil, fmt.Errorf("%s: body: %w", pathOf(pathWithQuery), readErr)
@@ -387,6 +411,18 @@ func projectScopeAsset(item json.RawMessage) (ScopeAsset, error) {
 		MaxSeverity:        parsed.Attributes.MaxSeverity,
 		Instruction:        parsed.Attributes.Instruction,
 	}, nil
+}
+
+// httpStatusError marks a non-200 HTTP response: the platform answered,
+// so it is reachable even when the status is not accepted.
+type httpStatusError struct {
+	StatusCode int
+	Path       string
+	Detail     string
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("%s: HTTP %d: %s", e.Path, e.StatusCode, e.Detail)
 }
 
 func decodeJSON(body []byte, out any) error {

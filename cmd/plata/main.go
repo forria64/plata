@@ -96,7 +96,7 @@ func bootstrap() (*bootstrapped, error) {
 	if err != nil {
 		return nil, err
 	}
-	secrets, err := config.LoadSecrets(paths.SecretsPath)
+	secrets, err := loadSecretsForConfig(cfg, paths.SecretsPath)
 	if err != nil {
 		return nil, err
 	}
@@ -124,6 +124,17 @@ func bootstrap() (*bootstrapped, error) {
 		paths: paths, cfg: cfg, shared: shared,
 		registry: registry, enabled: enabled,
 	}, nil
+}
+
+func loadSecretsForConfig(cfg *config.Config, path string) (*config.Secrets, error) {
+	if !cfg.H1.Enabled {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return &config.Secrets{}, nil
+		} else if err != nil {
+			return nil, fmt.Errorf("reading %s: %w", path, err)
+		}
+	}
+	return config.LoadSecrets(path)
 }
 
 func (b *bootstrapped) close() {
@@ -157,8 +168,7 @@ func tuiThemeSpec(theme config.ThemeFile) tui.ThemeSpec {
 		return tui.ThemeColors{
 			Text: convertToken(colors.Text), Muted: convertToken(colors.Muted),
 			Accent: convertToken(colors.Accent), Link: convertToken(colors.Link),
-			Meta: convertToken(colors.Meta), Info: convertToken(colors.Info),
-			Success: convertToken(colors.Success), Warning: convertToken(colors.Warning),
+			Meta: convertToken(colors.Meta), Warning: convertToken(colors.Warning),
 			Error: convertToken(colors.Error),
 		}
 	}
@@ -219,10 +229,6 @@ func runServices(logger *slog.Logger) error {
 			foreground = service{name: "tui-ssh", run: sshService.run}
 		}
 	}
-	if foreground.run == nil {
-		return errors.New("no foreground service available")
-	}
-
 	runCtx, stop := signal.NotifyContext(
 		context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

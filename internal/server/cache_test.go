@@ -86,6 +86,21 @@ func TestCacheFailedRefreshKeepsOldBatch(t *testing.T) {
 		t.Fatalf("failed refresh must surface: %v", err)
 	}
 
+	h.cache.Now = func() time.Time {
+		return time.Date(2026, 12, 10, 12, 30, 0, 0, time.UTC)
+	}
+	kept, err := h.cache.Programs(ctx, h.fake)
+	if err != nil {
+		t.Fatalf("serving old batch after failure: %v", err)
+	}
+	if !kept.Cached || len(kept.Rows) != 3 {
+		t.Fatalf("failed refresh must keep the old batch: cached=%v rows=%d",
+			kept.Cached, len(kept.Rows))
+	}
+	h.cache.Now = func() time.Time {
+		return time.Date(2026, 12, 11, 13, 0, 0, 0, time.UTC)
+	}
+
 	h.fake.programsErr = nil
 	result, err := h.cache.Programs(ctx, h.fake)
 	if err != nil {
@@ -152,6 +167,18 @@ func TestCacheROETTL(t *testing.T) {
 	if h.fake.roeFetchCount("alpha") != 2 {
 		t.Fatalf("aged ROE must refetch: %d", h.fake.roeFetchCount("alpha"))
 	}
+	h.fake.roeByHandle["beta"] = sampleROE("h1", "beta")
+	other, err := h.cache.ROE(ctx, h.fake, "beta")
+	if err != nil {
+		t.Fatalf("beta ROE: %v", err)
+	}
+	if other.Cached || h.fake.roeFetchCount("beta") != 1 {
+		t.Fatalf("different handle must have its own entry: cached=%v fetches=%d",
+			other.Cached, h.fake.roeFetchCount("beta"))
+	}
+	if h.fake.roeFetchCount("alpha") != 2 {
+		t.Fatalf("beta fetch must not touch alpha: %d", h.fake.roeFetchCount("alpha"))
+	}
 }
 
 // TestCacheROEUnknownProgramPassesThrough pins that the unknown-program
@@ -162,5 +189,47 @@ func TestCacheROEUnknownProgramPassesThrough(t *testing.T) {
 	_, err := h.cache.ROE(context.Background(), h.fake, "ghost")
 	if !errors.Is(err, platforms.ErrUnknownProgram) {
 		t.Fatalf("unknown program must pass through: %v", err)
+	}
+}
+
+func TestCacheEmptyBatchIsCached(t *testing.T) {
+	h := newCacheHarness(t)
+	h.fake.programs = nil
+	ctx := context.Background()
+	first, err := h.cache.Programs(ctx, h.fake)
+	if err != nil {
+		t.Fatalf("first Programs: %v", err)
+	}
+	if first.Cached || len(first.Rows) != 0 {
+		t.Fatalf("first empty call wrong: cached=%v rows=%d", first.Cached, len(first.Rows))
+	}
+	second, err := h.cache.Programs(ctx, h.fake)
+	if err != nil {
+		t.Fatalf("second Programs: %v", err)
+	}
+	if !second.Cached || len(second.Rows) != 0 {
+		t.Fatalf("empty batch must be cached: cached=%v rows=%d", second.Cached, len(second.Rows))
+	}
+	if h.fake.fetchCount() != 1 {
+		t.Fatalf("fetches = %d, want 1", h.fake.fetchCount())
+	}
+}
+
+func TestCacheFutureTimestampIsStale(t *testing.T) {
+	h := newCacheHarness(t)
+	ctx := context.Background()
+	if _, err := h.cache.Programs(ctx, h.fake); err != nil {
+		t.Fatal(err)
+	}
+	h.cache.Now = func() time.Time {
+		return time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	}
+	result, err := h.cache.Programs(ctx, h.fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Cached || h.fake.fetchCount() != 2 {
+		t.Fatalf("future timestamp must be stale: cached=%v fetches=%d",
+			result.Cached, h.fake.fetchCount())
 	}
 }

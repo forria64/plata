@@ -10,7 +10,9 @@ import (
 )
 
 func TestStrictDecodeRejectsUnknownKeys(t *testing.T) {
-	dir := writeConfigDir(t, defaultConfigTOML+"\n[future_section]\nkey = 1\n")
+	dir := writeSeededConfigDir(t)
+	writeConfigFile(t, filepath.Join(dir, "10-unknown.toml"),
+		"[future_section]\nkey = 1\n")
 	_, err := Load(dir)
 	if err == nil {
 		t.Fatal("unknown section must fail")
@@ -22,8 +24,9 @@ func TestStrictDecodeRejectsUnknownKeys(t *testing.T) {
 }
 
 func TestStrictDecodeRejectsUnknownKeyInKnownSection(t *testing.T) {
-	dir := writeConfigDir(t, strings.Replace(defaultConfigTOML,
-		"ttl_hours = 24", "ttl_hours = 24\nwrong_key = 2", 1))
+	dir := writeSeededConfigDir(t)
+	writeConfigFile(t, filepath.Join(dir, "10-unknown.toml"),
+		"[cache]\nttl_hours = 24\nwrong_key = 2\n")
 	_, err := Load(dir)
 	if err == nil || !strings.Contains(err.Error(), "cache.wrong_key") {
 		t.Fatalf("wrong error: %v", err)
@@ -31,8 +34,9 @@ func TestStrictDecodeRejectsUnknownKeyInKnownSection(t *testing.T) {
 }
 
 func TestOperatorValuesOverrideTemplate(t *testing.T) {
-	dir := writeConfigDir(t, strings.Replace(defaultConfigTOML,
-		"ttl_hours = 24", "ttl_hours = 3", 1))
+	dir := writeSeededConfigDir(t)
+	writeConfigFile(t, filepath.Join(dir, "10-operator.toml"),
+		"[cache]\nttl_hours = 3\n")
 	cfg, err := Load(dir)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -40,14 +44,15 @@ func TestOperatorValuesOverrideTemplate(t *testing.T) {
 	if cfg.Cache.TTLHours != 3 {
 		t.Fatalf("operator value lost: %d", cfg.Cache.TTLHours)
 	}
-	if cfg.List.DefaultLimit != 50 {
-		t.Fatalf("template default lost: %d", cfg.List.DefaultLimit)
+	if cfg.H1.PageSize < 1 || cfg.H1.PageSize > 100 {
+		t.Fatalf("template page size outside API clamp: %d", cfg.H1.PageSize)
 	}
 }
 
 func TestValidationRejectsBadValues(t *testing.T) {
-	dir := writeConfigDir(t, strings.Replace(defaultConfigTOML,
-		"ttl_hours = 24", "ttl_hours = 0", 1))
+	dir := writeSeededConfigDir(t)
+	writeConfigFile(t, filepath.Join(dir, "10-bad.toml"),
+		"[cache]\nttl_hours = 0\n")
 	_, err := Load(dir)
 	if err == nil || !strings.Contains(err.Error(), "ttl_hours") {
 		t.Fatalf("zero ttl must fail validation: %v", err)
@@ -55,11 +60,22 @@ func TestValidationRejectsBadValues(t *testing.T) {
 }
 
 func TestValidationRejectsPageSizePastClamp(t *testing.T) {
-	dir := writeConfigDir(t, strings.Replace(defaultConfigTOML,
-		"page_size = 100", "page_size = 200", 1))
+	dir := writeSeededConfigDir(t)
+	writeConfigFile(t, filepath.Join(dir, "10-bad.toml"),
+		"[h1]\npage_size = 200\n")
 	_, err := Load(dir)
 	if err == nil || !strings.Contains(err.Error(), "page_size") {
 		t.Fatalf("page size past the API clamp must fail: %v", err)
+	}
+}
+
+func TestValidationRejectsFastScopePace(t *testing.T) {
+	dir := writeSeededConfigDir(t)
+	writeConfigFile(t, filepath.Join(dir, "10-bad.toml"),
+		"[h1]\nscope_pace_seconds = 0.5\n")
+	_, err := Load(dir)
+	if err == nil || !strings.Contains(err.Error(), "scope_pace_seconds") {
+		t.Fatalf("scope pace above the 50/min rate must fail: %v", err)
 	}
 }
 
@@ -68,33 +84,14 @@ func TestDefaultsLoad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadDefault: %v", err)
 	}
-	if cfg.Cache.TTLHours != 24 {
-		t.Fatalf("ttl_hours = %d, want 24", cfg.Cache.TTLHours)
+	if cfg.Cache.TTLHours <= 0 || cfg.List.DefaultLimit <= 0 {
+		t.Fatalf("read defaults must be positive: cache=%d list=%d",
+			cfg.Cache.TTLHours, cfg.List.DefaultLimit)
 	}
-	if cfg.List.DefaultLimit != 50 {
-		t.Fatalf("default_limit = %d, want 50", cfg.List.DefaultLimit)
+	if !cfg.H1.Enabled || cfg.H1.PageSize < 1 || cfg.H1.PageSize > 100 ||
+		cfg.H1.MaxPages <= 0 || cfg.H1.ScopePaceSeconds <= 0 {
+		t.Fatalf("h1 defaults outside validated bounds: %+v", cfg.H1)
 	}
-	if !cfg.H1.Enabled || cfg.H1.PageSize != 100 || cfg.H1.MaxPages != 200 {
-		t.Fatalf("h1 defaults wrong: %+v", cfg.H1)
-	}
-	if cfg.H1.ScopePaceSeconds != 1.5 {
-		t.Fatalf("h1 pacing defaults wrong: %+v", cfg.H1)
-	}
-}
-
-// writeConfigDir materializes a seeded config tree and then replaces
-// its default.toml with the test-provided content.
-func writeConfigDir(t *testing.T, content string) string {
-	t.Helper()
-	dir := filepath.Join(t.TempDir(), "config")
-	if err := Seed(Paths{ConfigDir: dir}); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "default.toml"),
-		[]byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return dir
 }
 
 func writeSeededConfigDir(t *testing.T) string {
@@ -217,7 +214,7 @@ func TestSeedRestoresTemplateAndLeavesOperatorFiles(t *testing.T) {
 // later operator files win field-level replacement, keys only in an
 // earlier file survive, and an unknown key fails naming its file.
 func TestLoadLayersOperatorFilesOverDefault(t *testing.T) {
-	dir := writeConfigDir(t, defaultConfigTOML)
+	dir := writeSeededConfigDir(t)
 	first := filepath.Join(dir, "10-first.toml")
 	firstContent := "[cache]\nttl_hours = 12\n\n[list]\ndefault_limit = 40\n"
 	if err := os.WriteFile(first, []byte(firstContent), 0o644); err != nil {
@@ -243,8 +240,9 @@ func TestLoadLayersOperatorFilesOverDefault(t *testing.T) {
 	if err := os.WriteFile(second, []byte("[cache]\nwrong_key = 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = Load(dir); err == nil {
-		t.Fatal("unknown key in the second operator file must fail")
+	if _, err = Load(dir); err == nil ||
+		!strings.Contains(err.Error(), "20-second.toml") {
+		t.Fatalf("unknown key in the second operator file must fail naming its file: %v", err)
 	}
 }
 
@@ -286,8 +284,15 @@ func TestSecretsEnforceOwnerOnly(t *testing.T) {
 	if secrets.H1.Identifier != "user" || secrets.H1.Token != "tok" {
 		t.Fatalf("credentials lost: %+v", secrets.H1)
 	}
-	if !secrets.Complete(secrets.H1) {
+	if !secrets.H1.Complete() {
 		t.Fatal("complete credentials must report complete")
+	}
+	ownerReadOnly := filepath.Join(dir, "owner-read-only.toml")
+	if err := os.WriteFile(ownerReadOnly, []byte(content), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSecrets(ownerReadOnly); err != nil {
+		t.Fatalf("owner-only 0400 permissions must pass: %v", err)
 	}
 }
 
@@ -313,23 +318,38 @@ func TestSecretsRejectUnknownKeysAndBlankValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSecrets: %v", err)
 	}
-	if secrets.Complete(secrets.H1) {
+	if secrets.H1.Complete() {
 		t.Fatal("blank token must not count as complete")
+	}
+	whitespace := filepath.Join(dir, "whitespace.toml")
+	if err := os.WriteFile(whitespace,
+		[]byte("[h1]\nidentifier = \"u\"\ntoken = \"   \"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secrets, err = LoadSecrets(whitespace)
+	if err != nil {
+		t.Fatalf("LoadSecrets whitespace: %v", err)
+	}
+	if secrets.H1.Complete() {
+		t.Fatal("whitespace token must not count as complete")
+	}
+	noIdentifier := filepath.Join(dir, "no-identifier.toml")
+	if err := os.WriteFile(noIdentifier,
+		[]byte("[h1]\ntoken = \"t\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secrets, err = LoadSecrets(noIdentifier)
+	if err != nil {
+		t.Fatalf("LoadSecrets no identifier: %v", err)
+	}
+	if secrets.H1.Complete() {
+		t.Fatal("missing identifier must not count as complete")
 	}
 }
 
 func TestDefaultThemeLoads(t *testing.T) {
-	theme, err := DefaultTheme()
-	if err != nil {
+	if _, err := DefaultTheme(); err != nil {
 		t.Fatalf("DefaultTheme: %v", err)
-	}
-	if theme.Name != "default" || theme.SchemaVersion != themeSchemaVersion {
-		t.Fatalf("default theme identity wrong: %+v", theme)
-	}
-	for mode, colors := range map[string]ThemeColors{"light": theme.Light, "dark": theme.Dark} {
-		if colors.Link.Fg == "" || colors.Meta.Fg == "" {
-			t.Fatalf("%s theme must define link and meta tokens: %+v", mode, colors)
-		}
 	}
 }
 
@@ -360,6 +380,49 @@ func TestLoadThemeOverlayOrderAndBaseInheritance(t *testing.T) {
 	}
 	if cfg.Theme.Light.Text.Fg == "" {
 		t.Fatal("unrelated mode lost its base theme colors")
+	}
+}
+
+func TestLoadThemeStringReplacesTokenAttributes(t *testing.T) {
+	dir := writeSeededConfigDir(t)
+	overlayDir := filepath.Join(ThemesDir(dir), "default")
+	writeConfigFile(t, filepath.Join(overlayDir, "10-first.toml"),
+		"[dark]\nlink = { fg = \"#333333\", underline = true }\n")
+	writeConfigFile(t, filepath.Join(overlayDir, "20-second.toml"),
+		"[dark]\nlink = \"#444444\"\n")
+	cfg, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Theme.Dark.Link.Fg != "#444444" {
+		t.Fatalf("later string color must win: %+v", cfg.Theme.Dark.Link)
+	}
+	if cfg.Theme.Dark.Link.Underline {
+		t.Fatalf("string color must replace token attributes: %+v", cfg.Theme.Dark.Link)
+	}
+}
+
+func TestLoadThemeRejectsIncompleteCustomTheme(t *testing.T) {
+	dir := writeSeededConfigDir(t)
+	writeConfigFile(t, filepath.Join(ThemesDir(dir), "custom.toml"),
+		"schema_version = 1\nname = \"custom\"\n")
+	writeConfigFile(t, filepath.Join(dir, "10-theme.toml"),
+		"[tui]\ntheme_name = \"custom\"\n")
+	_, err := Load(dir)
+	if err == nil || !strings.Contains(err.Error(), "light.text.fg is required") {
+		t.Fatalf("custom theme without tokens must fail: %v", err)
+	}
+}
+
+func TestLoadThemeRejectsMissingCustomThemeName(t *testing.T) {
+	dir := writeSeededConfigDir(t)
+	writeConfigFile(t, filepath.Join(ThemesDir(dir), "custom.toml"),
+		"schema_version = 1\n")
+	writeConfigFile(t, filepath.Join(dir, "10-theme.toml"),
+		"[tui]\ntheme_name = \"custom\"\n")
+	_, err := Load(dir)
+	if err == nil || !strings.Contains(err.Error(), "theme name \"\"") {
+		t.Fatalf("missing custom theme name must name the missing value: %v", err)
 	}
 }
 

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 )
@@ -31,12 +32,13 @@ func TestPlatformUpsertRefreshesEnabledFlag(t *testing.T) {
 	if err := db.UpsertPlatform(ctx, "h1", false); err != nil {
 		t.Fatalf("UpsertPlatform second: %v", err)
 	}
-	rows, err := db.ListPlatforms(ctx)
-	if err != nil {
-		t.Fatalf("ListPlatforms: %v", err)
+	var enabled int
+	if err := db.db.QueryRowContext(ctx,
+		`SELECT enabled FROM platforms WHERE name = ?`, "h1").Scan(&enabled); err != nil {
+		t.Fatalf("reading platform row: %v", err)
 	}
-	if len(rows) != 1 || rows[0].Name != "h1" || rows[0].Enabled {
-		t.Fatalf("platform row wrong: %+v", rows)
+	if enabled != 0 {
+		t.Fatalf("platform row should be disabled: enabled = %d", enabled)
 	}
 }
 
@@ -48,22 +50,18 @@ func TestReplaceProgramsSwapsBatchUnderOneTimestamp(t *testing.T) {
 	}
 
 	first := []ProgramRow{
-		{Platform: "h1", Handle: "alpha", OffersBounties: true,
-			ExtraJSON: "{}", FetchedAt: "2026-12-10T00:00:00Z"},
-		{Platform: "h1", Handle: "beta", ExtraJSON: "{}",
-			FetchedAt: "2026-12-10T00:00:00Z"},
+		{Platform: "ignored", Handle: "alpha", OffersBounties: true,
+			ExtraJSON: "{}"},
+		{Platform: "ignored", Handle: "beta", ExtraJSON: "{}"},
 	}
 	if err := db.ReplacePrograms(ctx, "h1", first, "2026-12-10T00:00:00Z"); err != nil {
 		t.Fatalf("ReplacePrograms: %v", err)
 	}
 
-	// The refresh contract: a re-seen handle updates in place, a
-	// vanished handle disappears, and the batch shares one timestamp.
 	second := []ProgramRow{
-		{Platform: "h1", Handle: "alpha", OffersBounties: false,
-			ExtraJSON: "{}", FetchedAt: "2026-12-11T00:00:00Z"},
-		{Platform: "h1", Handle: "gamma", ExtraJSON: "{}",
-			FetchedAt: "2026-12-11T00:00:00Z"},
+		{Platform: "ignored", Handle: "alpha", OffersBounties: false,
+			ExtraJSON: "{}"},
+		{Platform: "ignored", Handle: "gamma", ExtraJSON: "{}"},
 	}
 	if err := db.ReplacePrograms(ctx, "h1", second, "2026-12-11T00:00:00Z"); err != nil {
 		t.Fatalf("ReplacePrograms second: %v", err)
@@ -77,14 +75,13 @@ func TestReplaceProgramsSwapsBatchUnderOneTimestamp(t *testing.T) {
 		t.Fatalf("rows = %d, want the fresh batch only", len(rows))
 	}
 	for _, row := range rows {
-		if row.FetchedAt != "2026-12-11T00:00:00Z" {
-			t.Fatalf("stale timestamp survived: %+v", row)
+		if row.Platform != "h1" {
+			t.Fatalf("row must belong to the named platform: %+v", row)
 		}
 	}
-
-	fetched, err := db.OldestProgramFetch(ctx, "h1")
+	fetched, err := db.ProgramBatchFetch(ctx, "h1")
 	if err != nil {
-		t.Fatalf("OldestProgramFetch: %v", err)
+		t.Fatalf("ProgramBatchFetch: %v", err)
 	}
 	if fetched != "2026-12-11T00:00:00Z" {
 		t.Fatalf("batch timestamp wrong: %q", fetched)
@@ -97,40 +94,43 @@ func TestReplaceProgramsRollsBackWholeBatch(t *testing.T) {
 	if err := db.UpsertPlatform(ctx, "h1", true); err != nil {
 		t.Fatal(err)
 	}
-	good := []ProgramRow{{Platform: "h1", Handle: "alpha", ExtraJSON: "{}",
-		FetchedAt: "2026-12-10T00:00:00Z"}}
+	good := []ProgramRow{{Platform: "h1", Handle: "alpha", ExtraJSON: "{}"}}
 	if err := db.ReplacePrograms(ctx, "h1", good, "2026-12-10T00:00:00Z"); err != nil {
 		t.Fatal(err)
 	}
 
-	// A batch containing a handle that violates the foreign key must
-	// roll back wholesale: the old timestamp and rows survive. The
-	// batch carries TWO rows: the FK-violating one and a good one, so
-	// a partial application has a visible witness either way.
 	broken := []ProgramRow{
-		{Platform: "nosuch", Handle: "x", ExtraJSON: "{}",
-			FetchedAt: "2026-12-11T00:00:00Z"},
-		{Platform: "h1", Handle: "beta", ExtraJSON: "{}",
-			FetchedAt: "2026-12-11T00:00:00Z"},
+		{Platform: "h1", Handle: "beta", ExtraJSON: "{}"},
+		{Platform: "h1", Handle: "beta", ExtraJSON: "{}"},
 	}
 	if err := db.ReplacePrograms(ctx, "h1", broken, "2026-12-11T00:00:00Z"); err == nil {
-		t.Fatal("foreign key violation must fail the batch")
+		t.Fatal("duplicate handle must fail the batch")
 	}
-	fetched, err := db.OldestProgramFetch(ctx, "h1")
+	fetched, err := db.ProgramBatchFetch(ctx, "h1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if fetched != "2026-12-10T00:00:00Z" {
 		t.Fatalf("partial refresh leaked: %q", fetched)
 	}
+	rows, err := db.ListPrograms(ctx, "h1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Handle != "alpha" {
+		t.Fatalf("old rows must survive rollback: %+v", rows)
+	}
 }
 
 func TestROECacheRoundTrip(t *testing.T) {
 	db := openSharedTestDB(t)
 	ctx := context.Background()
+	if err := db.UpsertPlatform(ctx, "h1", true); err != nil {
+		t.Fatal(err)
+	}
 
-	if _, err := db.GetROE(ctx, "h1", "example"); err == nil {
-		t.Fatal("absent ROE must miss")
+	if _, err := db.GetROE(ctx, "h1", "example"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("absent ROE must return sql.ErrNoRows: %v", err)
 	}
 
 	row := ROERow{
@@ -151,11 +151,23 @@ func TestROECacheRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetROE: %v", err)
 	}
-	if got.MetaJSON != row.MetaJSON || got.FetchedAt != row.FetchedAt {
+	if got.MetaJSON != row.MetaJSON || got.ScopeJSON != row.ScopeJSON ||
+		got.FetchedAt != row.FetchedAt {
 		t.Fatalf("roe round trip wrong: %+v", got)
 	}
 	if got.PolicyJSON == nil || *got.PolicyJSON != "out of scope: none" {
 		t.Fatalf("policy lost: %+v", got.PolicyJSON)
+	}
+	row.PolicyJSON = nil
+	if err := db.UpsertROE(ctx, row); err != nil {
+		t.Fatalf("UpsertROE clear policy: %v", err)
+	}
+	got, err = db.GetROE(ctx, "h1", "example")
+	if err != nil {
+		t.Fatalf("GetROE after clear: %v", err)
+	}
+	if got.PolicyJSON != nil {
+		t.Fatalf("cleared policy must stay nil: %v", got.PolicyJSON)
 	}
 }
 
@@ -220,8 +232,47 @@ func TestOpenSharedMigratesLegacyROESchema(t *testing.T) {
 		`SELECT version FROM schema_version`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != sharedSchemaVersion {
-		t.Fatalf("schema version = %d, want %d", version, sharedSchemaVersion)
+	if version != 4 {
+		t.Fatalf("schema version = %d, want 4", version)
+	}
+	var batchTable string
+	if err := db.db.QueryRowContext(context.Background(),
+		`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'program_batches'`).
+		Scan(&batchTable); err != nil {
+		t.Fatalf("program_batches table missing: %v", err)
+	}
+	fkRows, err := db.db.QueryContext(context.Background(), `PRAGMA foreign_key_list(roe_cache)`)
+	if err != nil {
+		t.Fatalf("inspect roe_cache foreign keys: %v", err)
+	}
+	defer fkRows.Close()
+	if !fkRows.Next() {
+		t.Fatal("roe_cache must carry a platform foreign key after migration")
+	}
+	if err := fkRows.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOpenSharedRejectsNewerSchema(t *testing.T) {
+	dir := t.TempDir()
+	st, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := st.OpenShared(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.db.ExecContext(context.Background(),
+		`UPDATE schema_version SET version = ?`, sharedSchemaVersion+1); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.OpenShared(context.Background()); err == nil {
+		t.Fatal("a newer schema version must fail loudly")
 	}
 }
 

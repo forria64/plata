@@ -2,13 +2,14 @@
 // checking and validates every value before the process touches the
 // network.
 //
-// Loading is layered: the binary-owned default.toml decodes first, then
-// every operator *.toml directly under the config directory decodes on
-// top in lexicographic order, so a key the operator removed keeps its
-// base value and a key set by a later operator file wins. Any key a
-// file carries that the struct does not know fails startup and names
-// the offending key and section. Platform credentials never live in
-// this tree; they load from the separate secrets file (secrets.go).
+// Loading is layered: the embedded defaults decode first, then the
+// binary-owned default.toml, then every operator *.toml directly under
+// the config directory decodes on top in lexicographic order, so a key
+// the operator removed keeps its base value and a key set by a later
+// operator file wins. Any key a file carries that the struct does not
+// know fails startup and names the offending key and section. Platform
+// credentials never live in this tree; they load from the separate
+// secrets file (secrets.go).
 package config
 
 import (
@@ -27,6 +28,10 @@ import (
 
 //go:embed default_config.toml
 var defaultConfigTOML string
+
+// minimumScopePaceSeconds keeps structured-scope requests at or below
+// the API ceiling of 50 requests per minute.
+const minimumScopePaceSeconds = 60.0 / 50.0
 
 // CacheConfig bounds the lazy TTL cache.
 type CacheConfig struct {
@@ -129,7 +134,7 @@ func Load(dir string) (*Config, error) {
 			return nil, fmt.Errorf("reading %s: %w", path, err)
 		}
 		if err := strictCheck(metadata); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 	}
 	if err := cfg.Validate(); err != nil {
@@ -165,6 +170,14 @@ func operatorFiles(dir string) ([]string, error) {
 }
 
 func strictCheck(metadata toml.MetaData) error {
+	keys := undecodedKeys(metadata)
+	if len(keys) == 0 {
+		return nil
+	}
+	return fmt.Errorf("unknown config keys: %s", strings.Join(keys, ", "))
+}
+
+func undecodedKeys(metadata toml.MetaData) []string {
 	undecoded := metadata.Undecoded()
 	if len(undecoded) == 0 {
 		return nil
@@ -173,7 +186,7 @@ func strictCheck(metadata toml.MetaData) error {
 	for _, key := range undecoded {
 		keys = append(keys, strings.Join(key, "."))
 	}
-	return fmt.Errorf("unknown config keys: %s", strings.Join(keys, ", "))
+	return keys
 }
 
 // Validate rejects values that would make the tools misbehave: zero or
@@ -205,6 +218,12 @@ func (c *Config) Validate() error {
 	}
 	positiveInt("h1", "max_pages", c.H1.MaxPages)
 	positiveFloat("h1", "scope_pace_seconds", c.H1.ScopePaceSeconds)
+	if !math.IsNaN(c.H1.ScopePaceSeconds) && !math.IsInf(c.H1.ScopePaceSeconds, 0) &&
+		c.H1.ScopePaceSeconds > 0 && c.H1.ScopePaceSeconds < minimumScopePaceSeconds {
+		errs = append(errs, fmt.Errorf(
+			"h1.scope_pace_seconds must be at least %.1f to stay within 50 requests per minute, got %v",
+			minimumScopePaceSeconds, c.H1.ScopePaceSeconds))
+	}
 
 	switch c.TUI.Theme {
 	case "auto", "light", "dark":

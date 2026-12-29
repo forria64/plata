@@ -8,7 +8,6 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/forria/plata/internal/config"
 	"github.com/forria/plata/internal/platforms"
 	"github.com/forria/plata/internal/query"
 )
@@ -17,26 +16,9 @@ import (
 // and the platform contract only; wiring constructs the concrete
 // platforms and the enabled set.
 type Server struct {
-	Registry *platforms.Registry
-	// Enabled gates live probing and program reads per platform,
-	// mirrored from config at wiring time.
-	Enabled map[string]bool
-	Cache   *query.Cache
-	Config  *config.Config
-	Logger  *slog.Logger
-	// Service is the shared read service supplied by wiring; tests may
-	// leave it nil and let the other fields build one.
+	// Service is the shared read service supplied by wiring.
 	Service *query.Service
-}
-
-// service returns the shared read service, building one from the
-// legacy fields when wiring did not supply one.
-func (s *Server) service() *query.Service {
-	if s.Service != nil {
-		return s.Service
-	}
-	return query.NewService(s.Registry, s.Enabled, s.Cache,
-		query.OptionsFromConfig(s.Config))
+	Logger  *slog.Logger
 }
 
 // Register attaches the platform-facing tools to the MCP server.
@@ -61,11 +43,11 @@ func (s *Server) Register(mcpServer *mcp.Server) {
 
 	add(&mcp.Tool{
 		Name: "list_programs",
-		Description: "List one platform's public programs from the 24h " +
-			"cache; stale caches refetch on the call. Filters: " +
-			"query substring on handle/name, submission_state exact, " +
-			"offers_bounties bool, started_after/started_before ISO bounds, " +
-			"sort age|handle|name, limit.",
+		Description: "List one platform's public programs from the " +
+			"configured cache (default 24h); stale caches refetch on the call. " +
+			"Filters: query substring on handle/name, submission_state exact " +
+			"case-insensitive, offers_bounties bool, started_after/started_before " +
+			"ISO bounds, sort age|handle|name, limit (0 uses list.default_limit).",
 	}, s.listProgramsTool)
 
 	add(&mcp.Tool{
@@ -73,7 +55,7 @@ func (s *Server) Register(mcpServer *mcp.Server) {
 		Description: "Fetch one program's Rules of Engagement (ROE) " +
 			"from one platform: program meta, the structured scope table, " +
 			"and the policy text where the platform exposes one. Cached as " +
-			"one document for 24h.",
+			"one document under cache.ttl_hours (default 24h).",
 	}, s.fetchROETool)
 
 	s.registerDoc(mcpServer)
@@ -90,9 +72,9 @@ func (s *Server) listPlatforms(ctx context.Context, req *mcp.CallToolRequest) (*
 	if res := s.decodeInput(req, &input); res != nil {
 		return res, nil
 	}
-	out, err := s.service().Platforms(ctx)
+	out, err := s.Service.Platforms(ctx)
 	if err != nil {
-		return s.failedResult(err, "", ""), nil
+		return s.queryFailure(err, "", ""), nil
 	}
 	return okResult(out)
 }
@@ -115,7 +97,7 @@ type listProgramsInput struct {
 	// Sort: age (newest first, undated last), handle, or name.
 	Sort string `json:"sort,omitempty" jsonschema:"age | handle | name"`
 	// Limit caps the rows; the JSON count reports the untruncated total.
-	Limit int `json:"limit,omitempty" jsonschema:"row cap, defaults to list.default_limit"`
+	Limit int `json:"limit,omitempty" jsonschema:"row cap, 0 uses list.default_limit"`
 }
 
 // listProgramsOutput aliases the shared read model.
@@ -141,17 +123,7 @@ func (s *Server) listProgramsTool(
 func (s *Server) listPrograms(
 	ctx context.Context, platformName string, input listProgramsInput,
 ) (*mcp.CallToolResult, error) {
-	if input.Sort != "" && !query.ValidSort(input.Sort) {
-		res := s.refusedResult(ReasonInvalidVocabulary, platformName, "",
-			fmt.Sprintf("unknown sort %q; valid values: age, handle, name", input.Sort))
-		return res, nil
-	}
-	if input.Limit < 0 {
-		res := s.refusedResult(ReasonInvalidInput, platformName, "",
-			fmt.Sprintf("limit must be at least 1, got %d", input.Limit))
-		return res, nil
-	}
-	result, err := s.service().Programs(ctx, platformName, query.ProgramFilters{
+	result, err := s.Service.Programs(ctx, platformName, query.ProgramFilters{
 		Query:           input.Query,
 		SubmissionState: input.SubmissionState,
 		OffersBounties:  input.OffersBounties,
@@ -191,7 +163,7 @@ func (s *Server) fetchROETool(
 func (s *Server) fetchROE(
 	ctx context.Context, platformName string, input fetchROEInput,
 ) (*mcp.CallToolResult, error) {
-	view, err := s.service().ROE(ctx, platformName, input.Handle)
+	view, err := s.Service.ROE(ctx, platformName, input.Handle)
 	if err != nil {
 		return s.queryFailure(err, platformName, input.Handle), nil
 	}

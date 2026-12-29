@@ -2,7 +2,13 @@
   {
     "name": "list_platforms_reports_live_probe",
     "tool": "list_platforms",
-    "want": {"checked_at": "present", "count_platforms": 1}
+    "want": {
+      "checked_at": "present",
+      "count_platforms": 1,
+      "reachable": true,
+      "authenticated": true,
+      "detail": "ok"
+    }
   },
   {
     "name": "list_programs_first_call_fetches",
@@ -14,6 +20,7 @@
     "name": "list_programs_second_call_serves_cache",
     "tool": "list_programs",
     "platform": "h1",
+    "warmup": true,
     "want": {"cached": true, "count": 3, "fetched_at": "present"}
   },
   {
@@ -35,6 +42,7 @@
     "tool": "fetch_roe",
     "platform": "h1",
     "handle": "alpha",
+    "warmup": true,
     "want": {"cached": true, "handle": "alpha"}
   },
   {

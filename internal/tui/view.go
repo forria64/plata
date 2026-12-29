@@ -14,7 +14,7 @@ import (
 )
 
 const minTerminalWidth = 60
-const minTerminalHeight = 10
+const minTerminalHeight = 12
 
 // View renders the whole terminal frame.
 func (m *App) View() tea.View {
@@ -34,8 +34,8 @@ func (m *App) renderFrame() string {
 		return "loading..."
 	}
 	if m.width < minTerminalWidth || m.height < minTerminalHeight {
-		return m.theme.bold(m.theme.warning,
-			fmt.Sprintf("terminal too small (minimum %dx%d)", minTerminalWidth, minTerminalHeight))
+		return truncateDisplay(m.theme.bold(m.theme.warning,
+			fmt.Sprintf("terminal too small (minimum %dx%d)", minTerminalWidth, minTerminalHeight)), m.width)
 	}
 	if m.overlay == overlayHelp {
 		return m.renderHelp()
@@ -100,6 +100,9 @@ func (m *App) breadcrumbLine() string {
 	case screenPrograms:
 		line := label("PLATFORM ") +
 			m.theme.bold(m.theme.accent, sanitizeText(platformLabelForName(m.platformLabel, m.platform)))
+		if m.filter != "" {
+			line += separator + label("SEARCH ") + m.theme.bold(m.theme.accent, sanitizeText(m.filter))
+		}
 		return truncateDisplay(line, m.width)
 	case screenROE:
 		line := label("PLATFORM ") +
@@ -117,13 +120,23 @@ func (m *App) headerLine() string {
 	if cached {
 		updatedText += " CACHED"
 	}
-	if m.isAnyStale() {
+	if m.currentIsStale() {
 		updatedText += " STALE"
 	}
 	line := m.theme.bold(m.theme.accent, "PLATA v"+version) +
 		m.theme.render(m.theme.muted, "  |  ") +
 		m.theme.render(m.theme.muted, "UPDATED: ") +
 		m.theme.bold(m.theme.meta, updatedText)
+	if m.isSpinning {
+		label := "loading"
+		if m.currentHasData() {
+			label = "refreshing"
+		}
+		if !m.theme.isPlain {
+			label = m.spinner.View() + " " + label
+		}
+		line += m.theme.render(m.theme.muted, "  |  ") + m.theme.render(m.theme.meta, label)
+	}
 	return truncateDisplay(line, m.width)
 }
 
@@ -143,7 +156,7 @@ func (m *App) provenance() (time.Time, bool) {
 	if parsed, ok := parseStoredTimestamp(raw); ok {
 		return parsed, cached
 	}
-	return m.lastUpdated(), false
+	return m.currentUpdatedAt(), cached
 }
 
 func (m *App) footerLine() string {
@@ -151,7 +164,10 @@ func (m *App) footerLine() string {
 	switch m.screen {
 	case screenPlatforms:
 	case screenPrograms:
-		hint = "j/k move  enter roe  / search  esc back  r refresh  ? help  q quit"
+		hint = "j/k move  enter roe  / search  x clear  esc back  r refresh  ? help  q quit"
+		if m.filter != "" {
+			hint = "j/k move  enter roe  / search  x clear  esc clear  r refresh  ? help  q quit"
+		}
 	case screenROE:
 		hint = "j/k scroll  esc back  r refresh  ? help  q quit"
 	}
@@ -162,14 +178,26 @@ func (m *App) footerLine() string {
 }
 
 func (m *App) alertLine() string {
-	if m.alert == nil {
+	alert := m.alertFor(m.screen)
+	text := ""
+	style := m.theme.warning
+	if m.screen == screenPrograms && m.filter != "" {
+		text = "filter active: matching programs only; press x to clear"
+	}
+	if alert != nil {
+		if text != "" {
+			text += "  |  " + alert.text
+		} else {
+			text = alert.text
+		}
+		if alert.level == alertError {
+			style = m.theme.err
+		}
+	}
+	if text == "" {
 		return ""
 	}
-	style := m.theme.warning
-	if m.alert.level == alertError {
-		style = m.theme.err
-	}
-	return truncateDisplay(m.theme.bold(style, m.alert.text), m.width)
+	return truncateDisplay(m.theme.bold(style, text), m.width)
 }
 
 func (m *App) platformBody(visible int) []string {
@@ -290,15 +318,15 @@ func programColumns() []tableColumn[query.Program] {
 			value: func(program query.Program) string { return stringValue(program.Name) },
 		},
 		{
-			title: "SUBMISSION", width: 24, minWidth: 10, dropRank: 1,
+			title: "SUBMISSION", width: 24, dropRank: 1,
 			value: func(program query.Program) string { return stringValue(program.SubmissionState) },
 		},
 		{
-			title: "BOUNTY", width: 14, minWidth: 5, dropRank: 2,
+			title: "BOUNTY", width: 14, dropRank: 2,
 			value: func(program query.Program) string { return fmt.Sprintf("%t", program.OffersBounties) },
 		},
 		{
-			title: "STARTED", width: 24, minWidth: 19, dropRank: 3,
+			title: "STARTED", width: 24, dropRank: 3,
 			value: func(program query.Program) string {
 				return formatTimestampString(stringValue(program.StartedAcceptingAt))
 			},
@@ -329,12 +357,7 @@ func (m *App) programBody(visible int) []string {
 		truncateDisplay(m.theme.bold(m.theme.meta, renderTableHeader(columns)), m.width),
 		m.dividerLine(),
 	}
-	showCount := m.programs.data.Count > 0
-	limit := visible
-	if showCount && limit > 2 {
-		limit--
-	}
-	for i := start; i < len(rows) && len(out) < limit; i++ {
+	for i := start; i < len(rows) && len(out) < visible; i++ {
 		row := rows[i]
 		selected := i == clampCursor(m.programCursor, len(rows))
 		marker := "  "
@@ -346,13 +369,6 @@ func (m *App) programBody(visible int) []string {
 			line = m.theme.bold(m.theme.accent, line)
 		}
 		out = append(out, truncateDisplay(line, m.width))
-	}
-	if showCount {
-		text := fmt.Sprintf("count: %d", len(rows))
-		if m.programs.data.Count != len(rows) {
-			text += fmt.Sprintf(" (total matches %d)", m.programs.data.Count)
-		}
-		out = append(out, m.theme.render(m.theme.muted, text))
 	}
 	return out
 }
@@ -373,19 +389,19 @@ func scopeColumns() []tableColumn[scopeRow] {
 			value: func(asset scopeRow) string { return asset.Identifier },
 		},
 		{
-			title: "TYPE", width: 22, minWidth: 8, dropRank: 5,
+			title: "TYPE", width: 22, dropRank: 5,
 			value: func(asset scopeRow) string { return stringValue(asset.Type) },
 		},
 		{
-			title: "BOUNTY", width: 14, minWidth: 5, dropRank: 3,
+			title: "BOUNTY", width: 14, dropRank: 3,
 			value: func(asset scopeRow) string { return fmt.Sprintf("%t", asset.BountyEligible) },
 		},
 		{
-			title: "SUBMIT", width: 14, minWidth: 5, dropRank: 4,
+			title: "SUBMIT", width: 14, dropRank: 4,
 			value: func(asset scopeRow) string { return fmt.Sprintf("%t", asset.SubmissionEligible) },
 		},
 		{
-			title: "MAX", width: 20, minWidth: 5, dropRank: 2,
+			title: "MAX", width: 20, dropRank: 2,
 			value: func(asset scopeRow) string { return stringValue(asset.MaxSeverity) },
 		},
 		{
@@ -410,8 +426,17 @@ func (m *App) roeLines() []string {
 		m.theme.bold(m.theme.accent, "Scope:"),
 		"",
 	}
-	scope := decodeRows[scopeRow](view.Scope)
-	if len(scope) == 0 {
+	scope, ok := decodeRows[scopeRow](view.Scope)
+	if !ok {
+		lines = append(lines, "  (unable to render scope; raw data follows)", "")
+		raw := ""
+		if text, isText := view.Scope.(string); isText {
+			raw = text
+		} else if encoded, err := json.Marshal(view.Scope); err == nil {
+			raw = string(encoded)
+		}
+		lines = append(lines, wrapText(raw, m.width-2)...)
+	} else if len(scope) == 0 {
 		lines = append(lines, "  (none)")
 	} else {
 		tableDivider := m.theme.render(m.theme.muted,
@@ -505,24 +530,24 @@ func (m *App) roeBody(visible int) []string {
 	return out
 }
 
-func decodeRows[T any](value any) []T {
+func decodeRows[T any](value any) ([]T, bool) {
 	if value == nil {
-		return nil
+		return nil, true
 	}
 	data, err := json.Marshal(value)
 	if err == nil {
 		var rows []T
 		if json.Unmarshal(data, &rows) == nil {
-			return rows
+			return rows, true
 		}
 	}
 	if text, ok := value.(string); ok {
 		var rows []T
 		if json.Unmarshal([]byte(text), &rows) == nil {
-			return rows
+			return rows, true
 		}
 	}
-	return nil
+	return nil, false
 }
 
 func wrapText(text string, width int) []string {
@@ -605,7 +630,6 @@ func splitDisplayWidth(text string, width int) (string, string) {
 
 func (m *App) renderHelp() string {
 	entries := m.keys.entries()
-	m.clampHelpOffset()
 	lines := []string{m.theme.bold(m.theme.accent, "plata keys")}
 	for i := m.helpOffset; i < len(entries) && len(lines) < m.height-2; i++ {
 		lines = append(lines, m.theme.render(m.theme.text,
@@ -625,18 +649,40 @@ func (m *App) renderHelp() string {
 	return strings.Join(out, "\n")
 }
 
-func (m *App) isAnyStale() bool {
-	return m.platforms.isStale || m.programs.isStale || m.roe.isStale
+func (m *App) currentIsStale() bool {
+	switch m.screen {
+	case screenPlatforms:
+		return m.platforms.isStale
+	case screenPrograms:
+		return m.programs.isStale
+	case screenROE:
+		return m.roe.isStale
+	}
+	return false
 }
 
-func (m *App) lastUpdated() time.Time {
-	latest := m.platforms.updatedAt
-	for _, candidate := range []time.Time{m.programs.updatedAt, m.roe.updatedAt} {
-		if candidate.After(latest) {
-			latest = candidate
-		}
+func (m *App) currentHasData() bool {
+	switch m.screen {
+	case screenPlatforms:
+		return m.platforms.hasData
+	case screenPrograms:
+		return m.programs.hasData
+	case screenROE:
+		return m.roe.hasData
 	}
-	return latest
+	return false
+}
+
+func (m *App) currentUpdatedAt() time.Time {
+	switch m.screen {
+	case screenPlatforms:
+		return m.platforms.updatedAt
+	case screenPrograms:
+		return m.programs.updatedAt
+	case screenROE:
+		return m.roe.updatedAt
+	}
+	return time.Time{}
 }
 
 func platformLabelFor(row query.PlatformStatus) string {

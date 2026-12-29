@@ -41,7 +41,6 @@ const (
 type loadState[T any] struct {
 	status     loadStatus
 	data       T
-	err        error
 	updatedAt  time.Time
 	isStale    bool
 	hasData    bool

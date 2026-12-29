@@ -13,13 +13,18 @@ import (
 )
 
 // ownerOnlyMask is the permission bit set that must be clear on the
-// secrets file: readable by the owner alone.
+// secrets file: no group or world bits.
 const ownerOnlyMask = 0o077
 
 // H1Secret is the HackerOne credential pair.
 type H1Secret struct {
 	Identifier string `toml:"identifier"`
 	Token      string `toml:"token"`
+}
+
+// Complete reports whether the credential pair is non-blank.
+func (h H1Secret) Complete() bool {
+	return strings.TrimSpace(h.Identifier) != "" && strings.TrimSpace(h.Token) != ""
 }
 
 // Secrets is the parsed credentials file. Sections are per platform and
@@ -40,7 +45,7 @@ func LoadSecrets(path string) (*Secrets, error) {
 	mode := info.Mode().Perm()
 	if mode&ownerOnlyMask != 0 {
 		return nil, fmt.Errorf(
-			"%s: permissions are %o, owner-only (600) is required", path, mode)
+			"%s: permissions are %o, must have no group or world permissions (owner-only, for example 600)", path, mode)
 	}
 
 	raw, err := os.ReadFile(path)
@@ -52,19 +57,8 @@ func LoadSecrets(path string) (*Secrets, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", path, err)
 	}
-	if undecoded := metadata.Undecoded(); len(undecoded) > 0 {
-		keys := make([]string, 0, len(undecoded))
-		for _, key := range undecoded {
-			keys = append(keys, strings.Join(key, "."))
-		}
+	if keys := undecodedKeys(metadata); len(keys) > 0 {
 		return nil, fmt.Errorf("%s: unknown keys: %s", path, strings.Join(keys, ", "))
 	}
 	return secrets, nil
-}
-
-// Complete reports whether the credentials for a platform section are
-// present and non-blank. Callers fail startup when a platform is
-// enabled in config without complete secrets.
-func (s *Secrets) Complete(secret H1Secret) bool {
-	return secret.Identifier != "" && secret.Token != ""
 }

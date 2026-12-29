@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -13,14 +14,21 @@ import (
 )
 
 type fakeService struct {
-	platforms   query.PlatformList
-	programs    query.ProgramList
-	roe         query.ROEView
-	err         error
-	lastFilters query.ProgramFilters
+	platforms       query.PlatformList
+	programs        query.ProgramList
+	roe             query.ROEView
+	err             error
+	lastFilters     query.ProgramFilters
+	lastPlatform    string
+	lastROEPlatform string
+	lastROEHandle   string
+	platformLoads   int
+	programLoads    int
+	roeLoads        int
 }
 
 func (f *fakeService) Platforms(context.Context) (query.PlatformList, error) {
+	f.platformLoads++
 	if f.err != nil {
 		return query.PlatformList{}, f.err
 	}
@@ -28,28 +36,28 @@ func (f *fakeService) Platforms(context.Context) (query.PlatformList, error) {
 }
 
 func (f *fakeService) Programs(
-	_ context.Context, _ string, filters query.ProgramFilters,
+	_ context.Context, platform string, filters query.ProgramFilters,
 ) (query.ProgramList, error) {
+	f.programLoads++
+	f.lastPlatform = platform
 	f.lastFilters = filters
 	if f.err != nil {
 		return query.ProgramList{}, f.err
 	}
-	if filters.Query == "" {
-		return f.programs, nil
+	shown, count, err := query.FilterProgramList(f.programs.Programs, filters)
+	if err != nil {
+		return query.ProgramList{}, err
 	}
-	needle := strings.ToLower(filters.Query)
-	filtered := f.programs
-	filtered.Programs = nil
-	for _, program := range f.programs.Programs {
-		if strings.Contains(strings.ToLower(program.Handle), needle) ||
-			strings.Contains(strings.ToLower(stringValue(program.Name)), needle) {
-			filtered.Programs = append(filtered.Programs, program)
-		}
-	}
-	return filtered, nil
+	result := f.programs
+	result.Programs = shown
+	result.Count = count
+	return result, nil
 }
 
-func (f *fakeService) ROE(context.Context, string, string) (query.ROEView, error) {
+func (f *fakeService) ROE(_ context.Context, platform, handle string) (query.ROEView, error) {
+	f.roeLoads++
+	f.lastROEPlatform = platform
+	f.lastROEHandle = handle
 	if f.err != nil {
 		return query.ROEView{}, f.err
 	}
@@ -117,7 +125,8 @@ func feed(app *App, cmd tea.Cmd) {
 }
 
 func TestFlowPlatformsProgramsROE(t *testing.T) {
-	app := newTestApp(t, newFakeService())
+	service := newFakeService()
+	app := newTestApp(t, service)
 	feed(app, app.Init())
 	if app.platforms.status != loadLoaded {
 		t.Fatalf("platforms status = %v, want loaded", app.platforms.status)
@@ -131,6 +140,9 @@ func TestFlowPlatformsProgramsROE(t *testing.T) {
 		t.Fatalf("programs status = %v, want loading", app.programs.status)
 	}
 	feed(app, cmd)
+	if service.lastPlatform != "h1" {
+		t.Fatalf("programs platform = %q, want h1", service.lastPlatform)
+	}
 	if app.programs.status != loadLoaded {
 		t.Fatalf("programs status = %v, want loaded", app.programs.status)
 	}
@@ -140,6 +152,10 @@ func TestFlowPlatformsProgramsROE(t *testing.T) {
 		t.Fatalf("screen = %v, want roe", app.screen)
 	}
 	feed(app, cmd)
+	if service.lastROEPlatform != "h1" || service.lastROEHandle != "alpha" {
+		t.Fatalf("ROE arguments = (%q, %q), want (h1, alpha)",
+			service.lastROEPlatform, service.lastROEHandle)
+	}
 	if app.roe.status != loadLoaded || app.roe.data.Handle != "alpha" {
 		t.Fatalf("roe state wrong: %+v", app.roe)
 	}
@@ -149,6 +165,35 @@ func TestFlowPlatformsProgramsROE(t *testing.T) {
 	}
 	if view := app.View().Content; strings.Contains(view, "Program:") {
 		t.Fatalf("roe view must not repeat program section: %s", view)
+	}
+}
+
+func TestLoadingIndicatorRendered(t *testing.T) {
+	app := NewModel(newFakeService(), Options{IsPlain: true, Version: "2.0.0"})
+	_, _ = app.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	_ = app.Init()
+	if !app.isSpinning {
+		t.Fatal("init must mark the model as loading")
+	}
+	if !strings.Contains(app.View().Content, "loading") {
+		t.Fatalf("loading indicator missing: %s", app.View().Content)
+	}
+}
+
+func TestPlainViewSanitizesPlatformData(t *testing.T) {
+	service := newFakeService()
+	name := "bad\x1b[31mname\x07"
+	service.programs.Programs[0].Name = &name
+	app := newTestApp(t, service)
+	feed(app, app.Init())
+	_, cmd := app.Update(specialKey(tea.KeyEnter))
+	feed(app, cmd)
+	view := app.View().Content
+	if strings.ContainsRune(view, 0x1b) {
+		t.Fatalf("plain view leaked escape bytes: %q", view)
+	}
+	if !strings.Contains(view, "badname") {
+		t.Fatalf("sanitized platform text missing: %s", view)
 	}
 }
 
@@ -172,7 +217,7 @@ func TestLoadErrorKeepsStaleData(t *testing.T) {
 	if app.programs.data.Platform != "h1" {
 		t.Fatalf("old data lost: %+v", app.programs.data)
 	}
-	if app.alert == nil {
+	if app.alertFor(screenPrograms) == nil {
 		t.Fatal("failed refresh must record an alert")
 	}
 }
@@ -180,16 +225,45 @@ func TestLoadErrorKeepsStaleData(t *testing.T) {
 func TestStaleGenerationIsDropped(t *testing.T) {
 	app := newTestApp(t, newFakeService())
 	feed(app, app.Init())
-	oldGeneration := app.platforms.generation
+	currentGeneration := app.platforms.generation
 	_, _ = app.Update(platformsLoadedMsg{
-		generation: oldGeneration + 1, data: query.PlatformList{},
+		generation: currentGeneration - 1, data: query.PlatformList{},
 		err: errors.New("stale failure"),
 	})
 	if len(app.platforms.data.Platforms) == 0 {
 		t.Fatal("stale generation must not overwrite loaded data")
 	}
-	if app.alert != nil {
-		t.Fatalf("stale failure must not set an alert: %+v", app.alert)
+	if app.alertFor(screenPlatforms) != nil {
+		t.Fatalf("stale failure must not set an alert: %+v", app.alertFor(screenPlatforms))
+	}
+}
+
+func TestMismatchedReplyTargetsAreDropped(t *testing.T) {
+	service := newFakeService()
+	app := newTestApp(t, service)
+	feed(app, app.Init())
+	_, cmd := app.Update(specialKey(tea.KeyEnter))
+	feed(app, cmd)
+	programsBefore := app.programs.data
+	_, _ = app.Update(programsLoadedMsg{
+		platform: "other", generation: app.programs.generation,
+		data: query.ProgramList{Count: 99}, updatedAt: time.Now(),
+	})
+	if app.programs.data.Count == 99 {
+		t.Fatal("reply for another platform must be dropped")
+	}
+	if app.programs.data.Count != programsBefore.Count {
+		t.Fatal("programs data changed on mismatched platform reply")
+	}
+	_, cmd = app.Update(specialKey(tea.KeyEnter))
+	feed(app, cmd)
+	roeBefore := app.roe.data
+	_, _ = app.Update(roeLoadedMsg{
+		platform: app.platform, handle: "other", generation: app.roe.generation,
+		data: query.ROEView{Handle: "other"}, updatedAt: time.Now(),
+	})
+	if app.roe.data.Handle != roeBefore.Handle {
+		t.Fatal("reply for another handle must be dropped")
 	}
 }
 
@@ -210,6 +284,10 @@ func TestFilterEditingAppliesOnEnter(t *testing.T) {
 		t.Fatalf("program load must use the shared unlimited age filter: %+v",
 			service.lastFilters)
 	}
+	programView := app.View().Content
+	if strings.Contains(programView, "count:") || strings.Contains(programView, "total matches") {
+		t.Fatalf("program list must not render entry count: %s", programView)
+	}
 
 	_, _ = app.Update(specialKey('/'))
 	_, _ = app.Update(tea.KeyPressMsg{Code: 'b', Text: "b"})
@@ -218,20 +296,60 @@ func TestFilterEditingAppliesOnEnter(t *testing.T) {
 	if app.isFilterEditing || app.screen != screenPrograms || app.filter != "" {
 		t.Fatalf("esc must cancel editing without changing screen or filter: %+v", app)
 	}
-
 	_, _ = app.Update(specialKey('/'))
 	_, _ = app.Update(tea.KeyPressMsg{Code: 'b', Text: "b"})
 	_, _ = app.Update(tea.KeyPressMsg{Code: 'e', Text: "e"})
+	_, _ = app.Update(specialKey(tea.KeyBackspace))
+	if app.filterInput != "b" {
+		t.Fatalf("backspace must trim the last rune: %q", app.filterInput)
+	}
 	_, cmd = app.Update(specialKey(tea.KeyEnter))
 	feed(app, cmd)
-	if app.filter != "be" {
-		t.Fatalf("filter = %q, want be", app.filter)
+	if app.filter != "b" {
+		t.Fatalf("filter = %q, want b", app.filter)
 	}
-	if service.lastFilters.Query != "be" {
-		t.Fatalf("filter must be applied through the shared query: %+v", service.lastFilters)
+	if !strings.Contains(app.View().Content, "SEARCH b") {
+		t.Fatalf("active filter must be visible: %s", app.View().Content)
 	}
-	if len(app.visiblePrograms()) != 1 || app.visiblePrograms()[0].Handle != "beta" {
-		t.Fatalf("filtered programs wrong: %+v", app.visiblePrograms())
+	if !strings.Contains(app.View().Content, "x clear") {
+		t.Fatalf("programs footer must advertise clear filter: %s", app.View().Content)
+	}
+	if !strings.Contains(app.View().Content, "filter active") {
+		t.Fatalf("filtered programs must show disclaimer: %s", app.View().Content)
+	}
+	_, cmd = app.Update(specialKey('x'))
+	feed(app, cmd)
+	if app.filter != "" || service.lastFilters.Query != "" {
+		t.Fatalf("x must clear the filter: %+v", app.filter)
+	}
+	if strings.Contains(app.View().Content, "filter active") {
+		t.Fatalf("disclaimer must disappear after clear: %s", app.View().Content)
+	}
+}
+
+func TestEscapeClearsFilterBeforeLeavingPrograms(t *testing.T) {
+	service := newFakeService()
+	app := newTestApp(t, service)
+	feed(app, app.Init())
+	_, cmd := app.Update(specialKey(tea.KeyEnter))
+	feed(app, cmd)
+	_, _ = app.Update(specialKey('/'))
+	_, _ = app.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	_, _ = app.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
+	_, cmd = app.Update(specialKey(tea.KeyEnter))
+	feed(app, cmd)
+	if app.filter != "al" {
+		t.Fatalf("filter = %q, want al", app.filter)
+	}
+	_, cmd = app.Update(specialKey(tea.KeyEsc))
+	feed(app, cmd)
+	if app.screen != screenPrograms || app.filter != "" || service.lastFilters.Query != "" {
+		t.Fatalf("first esc must clear filter and stay on programs: screen=%v filter=%q filters=%+v",
+			app.screen, app.filter, service.lastFilters)
+	}
+	_, _ = app.Update(specialKey(tea.KeyEsc))
+	if app.screen != screenPlatforms {
+		t.Fatalf("second esc must leave programs screen: %v", app.screen)
 	}
 }
 
@@ -269,8 +387,107 @@ func TestPlainModeEnvironmentForcesPlainOutput(t *testing.T) {
 func TestTooSmallTerminalRendersMessage(t *testing.T) {
 	app := NewModel(newFakeService(), Options{IsPlain: true})
 	_, _ = app.Update(tea.WindowSizeMsg{Width: 20, Height: 5})
-	if !strings.Contains(app.View().Content, "terminal too small") {
-		t.Fatalf("small terminal must show explicit message: %q", app.View().Content)
+	view := app.View().Content
+	if !strings.Contains(view, "terminal too") {
+		t.Fatalf("small terminal must show explicit message: %q", view)
+	}
+	if lipgloss.Width(view) > 20 {
+		t.Fatalf("small terminal message must fit width: %q", view)
+	}
+}
+
+func TestMinimumTerminalShowsRowsAndExactHeight(t *testing.T) {
+	app := NewModel(newFakeService(), Options{IsPlain: true, Version: "2.0.0"})
+	_, _ = app.Update(tea.WindowSizeMsg{Width: 60, Height: 12})
+	feed(app, app.Init())
+	platformView := app.View().Content
+	if !strings.Contains(platformView, "HACKER ONE") {
+		t.Fatalf("minimum-size platform view must show a row: %s", platformView)
+	}
+	if lines := strings.Count(platformView, "\n") + 1; lines != 12 {
+		t.Fatalf("platform frame height = %d, want 12", lines)
+	}
+	_, cmd := app.Update(specialKey(tea.KeyEnter))
+	feed(app, cmd)
+	programView := app.View().Content
+	if !strings.Contains(programView, "alpha") || !strings.Contains(programView, "Alpha Labs") {
+		t.Fatalf("minimum-size program view must show the selected row: %s", programView)
+	}
+	if lines := strings.Count(programView, "\n") + 1; lines != 12 {
+		t.Fatalf("program frame height = %d, want 12", lines)
+	}
+}
+
+func TestDisabledPlatformWarns(t *testing.T) {
+	service := newFakeService()
+	service.platforms.Platforms[0].Enabled = false
+	app := newTestApp(t, service)
+	feed(app, app.Init())
+	_, _ = app.Update(specialKey(tea.KeyEnter))
+	if app.screen != screenPlatforms {
+		t.Fatalf("disabled platform must not open: %v", app.screen)
+	}
+	if app.alertFor(screenPlatforms) == nil {
+		t.Fatal("disabled platform must warn")
+	}
+	if !strings.Contains(app.View().Content, "disabled") {
+		t.Fatalf("disabled warning must render: %s", app.View().Content)
+	}
+}
+
+func TestProgramWindowScrollsWithCursor(t *testing.T) {
+	service := newFakeService()
+	for _, handle := range []string{"beta", "gamma"} {
+		name := handle + " name"
+		service.programs.Programs = append(service.programs.Programs, query.Program{
+			Handle: handle, Name: &name, Platform: "h1", OffersBounties: true,
+		})
+	}
+	app := NewModel(service, Options{IsPlain: true, Version: "2.0.0"})
+	_, _ = app.Update(tea.WindowSizeMsg{Width: 60, Height: 12})
+	feed(app, app.Init())
+	_, cmd := app.Update(specialKey(tea.KeyEnter))
+	feed(app, cmd)
+	_, _ = app.Update(specialKey(tea.KeyDown))
+	_, _ = app.Update(specialKey(tea.KeyDown))
+	view := app.View().Content
+	if !strings.Contains(view, "gamma") || strings.Contains(view, "alpha name") {
+		t.Fatalf("program window did not scroll with cursor: %s", view)
+	}
+}
+
+func TestAlertIsolationAcrossScreens(t *testing.T) {
+	app := newTestApp(t, newFakeService())
+	app.addError(screenPlatforms, "platform failure")
+	app.addError(screenPrograms, "program failure")
+	app.clearAlert(screenPrograms)
+	if app.alertFor(screenPrograms) != nil {
+		t.Fatal("cleared program alert must be gone")
+	}
+	if app.alertFor(screenPlatforms) == nil {
+		t.Fatal("platform alert must survive program alert clear")
+	}
+}
+
+func TestBeginReadCancelsPreviousRequest(t *testing.T) {
+	app := newTestApp(t, newFakeService())
+	first := app.beginRead(&app.roeCancel)
+	second := app.beginRead(&app.roeCancel)
+	select {
+	case <-first.Done():
+	default:
+		t.Fatal("starting a new read must cancel the previous request")
+	}
+	select {
+	case <-second.Done():
+		t.Fatal("new read context must be live")
+	default:
+	}
+	app.finishRead(&app.roeCancel)
+	select {
+	case <-second.Done():
+	default:
+		t.Fatal("finishing a read must release its context")
 	}
 }
 
@@ -295,6 +512,25 @@ func TestROEScopeRendersAsTable(t *testing.T) {
 	}
 	if strings.Contains(view, "asset_identifier") {
 		t.Fatalf("raw scope JSON leaked: %s", view)
+	}
+}
+
+func TestROEMalformedScopeStaysVisible(t *testing.T) {
+	service := newFakeService()
+	service.roe.Scope = "not-json"
+	app := newTestApp(t, service)
+	feed(app, app.Init())
+	_, cmd := app.Update(specialKey(tea.KeyEnter))
+	feed(app, cmd)
+	_, cmd = app.Update(specialKey(tea.KeyEnter))
+	feed(app, cmd)
+	view := app.View().Content
+	if !strings.Contains(view, "unable to render scope") ||
+		!strings.Contains(view, "not-json") {
+		t.Fatalf("malformed scope must stay visible: %s", view)
+	}
+	if strings.Contains(view, "(none)") {
+		t.Fatalf("malformed scope must not render as empty: %s", view)
 	}
 }
 
@@ -355,6 +591,7 @@ func TestROEScrollOffsetClampsAndResizes(t *testing.T) {
 	feed(app, cmd)
 	_, cmd = app.Update(specialKey(tea.KeyEnter))
 	feed(app, cmd)
+	topBody := strings.Join(app.roeBody(app.bodyHeight()), "\n")
 	for range 200 {
 		_, _ = app.Update(specialKey(tea.KeyDown))
 	}
@@ -365,6 +602,9 @@ func TestROEScrollOffsetClampsAndResizes(t *testing.T) {
 	}
 	if app.roeOffset != maxOffset {
 		t.Fatalf("roeOffset = %d, want clamped max %d", app.roeOffset, maxOffset)
+	}
+	if scrolledBody := strings.Join(app.roeBody(app.bodyHeight()), "\n"); scrolledBody == topBody {
+		t.Fatal("scrolling must change the rendered ROE body")
 	}
 	_, _ = app.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
 	resizedMax := len(app.roeLines()) - app.bodyHeight()
@@ -382,9 +622,11 @@ func TestROEScrollOffsetClampsAndResizes(t *testing.T) {
 }
 
 func TestHelpModalOwnsKeysAndClampsScroll(t *testing.T) {
-	app := newTestApp(t, newFakeService())
+	service := newFakeService()
+	app := newTestApp(t, service)
 	feed(app, app.Init())
-	_, _ = app.Update(tea.WindowSizeMsg{Width: 100, Height: 10})
+	loadsBefore := service.platformLoads + service.programLoads + service.roeLoads
+	_, _ = app.Update(tea.WindowSizeMsg{Width: 100, Height: 12})
 	expectedMax := len(app.keys.entries()) - (app.height - 3)
 	if expectedMax <= 0 {
 		t.Fatalf("help fixture must overflow: entries=%d height=%d",
@@ -398,6 +640,9 @@ func TestHelpModalOwnsKeysAndClampsScroll(t *testing.T) {
 	if app.overlay != overlayHelp {
 		t.Fatal("help modal must swallow unhandled keys")
 	}
+	if service.platformLoads+service.programLoads+service.roeLoads != loadsBefore {
+		t.Fatal("help modal must not trigger background loads")
+	}
 	_, _ = app.Update(specialKey(tea.KeyEnd))
 	if app.helpOffset != expectedMax {
 		t.Fatalf("helpOffset = %d, want clamped max %d", app.helpOffset, expectedMax)
@@ -409,6 +654,8 @@ func TestHelpModalOwnsKeysAndClampsScroll(t *testing.T) {
 }
 
 func TestViewLinesFitTerminalWidth(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
 	for _, width := range []int{60, 100} {
 		service := newFakeService()
 		beta := "Beta Corp with a deliberately long program name"
@@ -416,34 +663,51 @@ func TestViewLinesFitTerminalWidth(t *testing.T) {
 			Handle: "beta-with-a-long-handle", Name: &beta,
 			Platform: "h1", OffersBounties: true,
 		})
+		policy := strings.Repeat("policy words ", 60)
+		service.roe.Policy = &policy
 		app := NewModel(service, Options{Version: "2.0.0", ThemeMode: "dark"})
 		_, _ = app.Update(tea.WindowSizeMsg{Width: width, Height: 30})
 		feed(app, app.Init())
 		_, cmd := app.Update(specialKey(tea.KeyEnter))
 		feed(app, cmd)
-		view := app.View().Content
-		for _, line := range strings.Split(view, "\n") {
-			if lipgloss.Width(line) > width {
-				t.Fatalf("width %d line exceeds terminal: %q", width, line)
-			}
+		assertFrameFits(t, app.View().Content, width, 30)
+		_, cmd = app.Update(specialKey(tea.KeyEnter))
+		feed(app, cmd)
+		assertFrameFits(t, app.View().Content, width, 30)
+		_, _ = app.Update(specialKey('/'))
+		assertFrameFits(t, app.View().Content, width, 30)
+	}
+}
+
+func assertFrameFits(t *testing.T, view string, width, height int) {
+	t.Helper()
+	lines := strings.Split(view, "\n")
+	if len(lines) != height {
+		t.Fatalf("frame height = %d, want %d", len(lines), height)
+	}
+	for _, line := range lines {
+		if lipgloss.Width(line) > width {
+			t.Fatalf("width %d line exceeds terminal: %q", width, line)
 		}
 	}
 }
 
 func TestTruncateDisplayPreservesANSISequences(t *testing.T) {
-	input := "\x1b[31m" + strings.Repeat("x", 20) + "\x1b[0m"
-	got := truncateDisplay(input, 10)
-	if !strings.Contains(got, "\x1b[31m") {
-		t.Fatalf("opening SGR lost: %q", got)
+	inputs := []string{
+		"\x1b[31m" + strings.Repeat("x", 20) + "\x1b[0m",
+		"ok \x1b[31m" + strings.Repeat("x", 20) + "\x1b[0m",
 	}
-	if !strings.Contains(got, "\x1b[0m") {
-		t.Fatalf("closing reset missing after truncation: %q", got)
-	}
-	if strings.Contains(got, "\x1b[") && !strings.Contains(got, "\x1b[0m...") {
-		t.Fatalf("styling sequence split: %q", got)
-	}
-	if lipgloss.Width(got) > 10 {
-		t.Fatalf("truncated width = %d, want <= 10", lipgloss.Width(got))
+	for _, input := range inputs {
+		got := truncateDisplay(input, 10)
+		if !strings.Contains(got, "\x1b[31m") {
+			t.Fatalf("opening SGR lost: %q", got)
+		}
+		if !strings.HasSuffix(got, "\x1b[0m...") {
+			t.Fatalf("reset must close truncated styling: %q", got)
+		}
+		if lipgloss.Width(got) > 10 {
+			t.Fatalf("truncated width = %d, want <= 10", lipgloss.Width(got))
+		}
 	}
 }
 
@@ -462,14 +726,14 @@ func TestSuccessfulRefreshClearsAlert(t *testing.T) {
 	service.err = errors.New("down")
 	app := newTestApp(t, service)
 	feed(app, app.Init())
-	if app.alert == nil {
+	if app.alertFor(screenPlatforms) == nil {
 		t.Fatal("failed load must set an alert")
 	}
 	service.err = nil
 	_, cmd := app.Update(specialKey('r'))
 	feed(app, cmd)
-	if app.alert != nil {
-		t.Fatalf("successful refresh must clear the alert: %+v", app.alert)
+	if app.alertFor(screenPlatforms) != nil {
+		t.Fatalf("successful refresh must clear the alert: %+v", app.alertFor(screenPlatforms))
 	}
 }
 

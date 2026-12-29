@@ -1,8 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 
@@ -109,9 +112,16 @@ func (s *Server) decodeInput(req *mcp.CallToolRequest, input any) *mcp.CallToolR
 	if req.Params.Arguments == nil {
 		return nil
 	}
-	if err := json.Unmarshal(req.Params.Arguments, input); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(req.Params.Arguments))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(input); err != nil {
 		return s.refusedResult(ReasonInvalidInput, "", "",
 			fmt.Sprintf("invalid arguments: %v", err))
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return s.refusedResult(ReasonInvalidInput, "", "",
+			"invalid arguments: expected one JSON object")
 	}
 	return nil
 }

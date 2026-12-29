@@ -17,9 +17,15 @@ const (
 	SortName   = "name"
 )
 
+var sortVocabulary = []string{SortAge, SortHandle, SortName}
+
 // ValidSort reports whether the value is in the sort vocabulary.
 func ValidSort(value string) bool {
-	return slices.Contains([]string{SortAge, SortHandle, SortName}, value)
+	return slices.Contains(sortVocabulary, value)
+}
+
+func sortVocabularyText() string {
+	return strings.Join(sortVocabulary, ", ")
 }
 
 // Program is the wire shape of one cached program row: the common
@@ -71,26 +77,48 @@ type ProgramFilters struct {
 	Unlimited bool
 }
 
+// FilterProgramList applies the shared filters and sort to the wire view
+// and returns the filtered views plus the untruncated match count.
+func FilterProgramList(programs []Program, filters ProgramFilters) ([]Program, int, error) {
+	rows := make([]store.ProgramRow, 0, len(programs))
+	for _, program := range programs {
+		extra := ""
+		if program.Extra != nil {
+			if encoded, err := json.Marshal(program.Extra); err == nil {
+				extra = string(encoded)
+			}
+		}
+		rows = append(rows, store.ProgramRow{
+			Platform:           program.Platform,
+			Handle:             program.Handle,
+			Name:               program.Name,
+			SubmissionState:    program.SubmissionState,
+			OffersBounties:     program.OffersBounties,
+			Currency:           program.Currency,
+			StartedAcceptingAt: program.StartedAcceptingAt,
+			ExtraJSON:          extra,
+		})
+	}
+	shown, count, err := FilterPrograms(rows, filters)
+	if err != nil {
+		return nil, 0, err
+	}
+	views := make([]Program, 0, len(shown))
+	for _, row := range shown {
+		views = append(views, ProgramFromRow(row))
+	}
+	return views, count, nil
+}
+
 // FilterPrograms applies the filters and sort, returning the filtered
 // rows plus the untruncated match count. Undated programs are excluded
 // when date bounds are set; the age sort places them last.
 func FilterPrograms(rows []store.ProgramRow, filters ProgramFilters) (
 	[]store.ProgramRow, int, error,
 ) {
-	var after, before time.Time
-	if filters.StartedAfter != "" {
-		parsed, err := parseTimestamp(filters.StartedAfter)
-		if err != nil {
-			return nil, 0, fmt.Errorf("invalid started_after: %w", err)
-		}
-		after = parsed
-	}
-	if filters.StartedBefore != "" {
-		parsed, err := parseTimestamp(filters.StartedBefore)
-		if err != nil {
-			return nil, 0, fmt.Errorf("invalid started_before: %w", err)
-		}
-		before = parsed
+	after, before, err := parseBounds(filters)
+	if err != nil {
+		return nil, 0, err
 	}
 
 	matched := make([]store.ProgramRow, 0, len(rows))
@@ -123,15 +151,48 @@ func FilterPrograms(rows []store.ProgramRow, filters ProgramFilters) (
 	return shown, len(matched), nil
 }
 
+// ValidateProgramFilters validates filter values without touching rows or
+// cache state.
+func ValidateProgramFilters(filters ProgramFilters) error {
+	_, _, err := parseBounds(filters)
+	return err
+}
+
+func parseBounds(filters ProgramFilters) (time.Time, time.Time, error) {
+	var after, before time.Time
+	if filters.StartedAfter != "" {
+		parsed, err := parseTimestamp(filters.StartedAfter)
+		if err != nil {
+			return time.Time{}, time.Time{}, fmt.Errorf("invalid started_after: %w", err)
+		}
+		after = parsed
+	}
+	if filters.StartedBefore != "" {
+		parsed, err := parseUpperBound(filters.StartedBefore)
+		if err != nil {
+			return time.Time{}, time.Time{}, fmt.Errorf("invalid started_before: %w", err)
+		}
+		before = parsed
+	}
+	return after, before, nil
+}
+
+func parseUpperBound(value string) (time.Time, error) {
+	trimmed := strings.TrimSpace(value)
+	if len(trimmed) == len("2006-01-02") {
+		if parsed, err := time.Parse("2006-01-02", trimmed); err == nil {
+			return parsed.Add(24*time.Hour - time.Nanosecond), nil
+		}
+	}
+	return parseTimestamp(value)
+}
+
 // withinStartedBounds applies the date bounds; a program without a
 // known start date is excluded when any bound is set.
 func withinStartedBounds(
 	row store.ProgramRow, after, before time.Time,
 	startedAfter, startedBefore string,
 ) bool {
-	if startedAfter == "" && startedBefore == "" {
-		return true
-	}
 	if row.StartedAcceptingAt == nil || *row.StartedAcceptingAt == "" {
 		return false
 	}
@@ -170,11 +231,9 @@ func deref(value *string) string {
 func sortPrograms(rows []store.ProgramRow, sort string) {
 	switch sort {
 	case SortHandle:
-		slices.SortFunc(rows, func(a, b store.ProgramRow) int {
-			return strings.Compare(strings.ToLower(a.Handle), strings.ToLower(b.Handle))
-		})
+		slices.SortStableFunc(rows, compareHandles)
 	case SortName:
-		slices.SortFunc(rows, func(a, b store.ProgramRow) int {
+		slices.SortStableFunc(rows, func(a, b store.ProgramRow) int {
 			aName, bName := deref(a.Name), deref(b.Name)
 			switch {
 			case aName == "" && bName != "":
@@ -182,20 +241,53 @@ func sortPrograms(rows []store.ProgramRow, sort string) {
 			case aName != "" && bName == "":
 				return -1
 			}
-			return strings.Compare(strings.ToLower(aName), strings.ToLower(bName))
+			if result := strings.Compare(strings.ToLower(aName), strings.ToLower(bName)); result != 0 {
+				return result
+			}
+			return compareHandles(a, b)
 		})
 	default:
 		slices.SortStableFunc(rows, func(a, b store.ProgramRow) int {
-			aStarted, bStarted := deref(a.StartedAcceptingAt), deref(b.StartedAcceptingAt)
+			aStarted, aOK := rowStartedAt(a)
+			bStarted, bOK := rowStartedAt(b)
 			switch {
-			case aStarted == "" && bStarted != "":
-				return 1
-			case aStarted != "" && bStarted == "":
+			case aOK && bOK:
+				if aStarted.After(bStarted) {
+					return -1
+				}
+				if aStarted.Before(bStarted) {
+					return 1
+				}
+				return compareHandles(a, b)
+			case aOK:
 				return -1
+			case bOK:
+				return 1
+			default:
+				return compareHandles(a, b)
 			}
-			return strings.Compare(bStarted, aStarted)
 		})
 	}
+}
+
+func rowStartedAt(row store.ProgramRow) (time.Time, bool) {
+	raw := deref(row.StartedAcceptingAt)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	parsed, err := parseTimestamp(raw)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return parsed, true
+}
+
+func compareHandles(a, b store.ProgramRow) int {
+	aLower, bLower := strings.ToLower(a.Handle), strings.ToLower(b.Handle)
+	if result := strings.Compare(aLower, bLower); result != 0 {
+		return result
+	}
+	return strings.Compare(a.Handle, b.Handle)
 }
 
 // parseTimestamp accepts an ISO date (2026-01-31) or an RFC3339
@@ -211,5 +303,5 @@ func parseTimestamp(value string) (time.Time, error) {
 	if parsed, err := time.Parse("2006-01-02T15:04:05", text); err == nil {
 		return parsed.UTC(), nil
 	}
-	return time.Time{}, fmt.Errorf("use an ISO date such as 2026-01-31, got %q", value)
+	return time.Time{}, fmt.Errorf("use an ISO date or RFC3339 timestamp such as 2026-01-31, got %q", value)
 }

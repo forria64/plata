@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 )
 
@@ -17,32 +18,9 @@ func (d *SharedDB) UpsertPlatform(ctx context.Context, name string, enabled bool
 	return wrap("upsert platform", err)
 }
 
-// ListPlatforms returns the registered platforms in name order.
-func (d *SharedDB) ListPlatforms(ctx context.Context) ([]PlatformRow, error) {
-	rows, err := d.db.QueryContext(ctx,
-		`SELECT name, enabled FROM platforms ORDER BY name`)
-	if err != nil {
-		return nil, wrap("list platforms", err)
-	}
-	defer rows.Close()
-
-	var out []PlatformRow
-	for rows.Next() {
-		var row PlatformRow
-		var enabled int
-		if err := rows.Scan(&row.Name, &enabled); err != nil {
-			return nil, wrap("scan platform", err)
-		}
-		row.Enabled = enabled == 1
-		out = append(out, row)
-	}
-	return out, wrap("iterate platforms", rows.Err())
-}
-
-// ReplacePrograms swaps the platform's cached program batch in one
-// transaction under one shared timestamp: a partially-applied refresh
-// is structurally impossible, so the staleness check reads a single
-// value.
+// ReplacePrograms swaps the platform's cached program batch and its
+// batch timestamp in one transaction: a partially-applied refresh is
+// structurally impossible, so the staleness check reads a single value.
 func (d *SharedDB) ReplacePrograms(
 	ctx context.Context, platform string, rows []ProgramRow, fetchedAt string,
 ) error {
@@ -50,7 +28,7 @@ func (d *SharedDB) ReplacePrograms(
 	if err != nil {
 		return wrap("replace programs", err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM programs WHERE platform = ?`, platform); err != nil {
@@ -61,20 +39,18 @@ func (d *SharedDB) ReplacePrograms(
 			`INSERT INTO programs (platform, handle, name, submission_state,
 			                       offers_bounties, currency, started_accepting_at,
 			                       extra_json, fetched_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-			 ON CONFLICT (platform, handle) DO UPDATE SET
-			   name = excluded.name,
-			   submission_state = excluded.submission_state,
-			   offers_bounties = excluded.offers_bounties,
-			   currency = excluded.currency,
-			   started_accepting_at = excluded.started_accepting_at,
-			   extra_json = excluded.extra_json,
-			   fetched_at = excluded.fetched_at`,
-			row.Platform, row.Handle, row.Name, row.SubmissionState,
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			platform, row.Handle, row.Name, row.SubmissionState,
 			boolToInt(row.OffersBounties), row.Currency,
 			row.StartedAcceptingAt, row.ExtraJSON, fetchedAt); err != nil {
 			return wrap("replace programs", err)
 		}
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO program_batches (platform, fetched_at) VALUES (?, ?)
+		 ON CONFLICT (platform) DO UPDATE SET fetched_at = excluded.fetched_at`,
+		platform, fetchedAt); err != nil {
+		return wrap("replace programs", err)
 	}
 	return wrap("replace programs", tx.Commit())
 }
@@ -83,7 +59,7 @@ func (d *SharedDB) ReplacePrograms(
 func (d *SharedDB) ListPrograms(ctx context.Context, platform string) ([]ProgramRow, error) {
 	rows, err := d.db.QueryContext(ctx,
 		`SELECT platform, handle, name, submission_state, offers_bounties,
-		        currency, started_accepting_at, extra_json, fetched_at
+		        currency, started_accepting_at, extra_json
 		 FROM programs WHERE platform = ? ORDER BY handle`, platform)
 	if err != nil {
 		return nil, wrap("list programs", err)
@@ -101,16 +77,18 @@ func (d *SharedDB) ListPrograms(ctx context.Context, platform string) ([]Program
 	return out, wrap("iterate programs", rows.Err())
 }
 
-// OldestProgramFetch returns the oldest fetched_at across the
-// platform's cached rows, empty when nothing is cached. The batch
-// always shares one timestamp, so the oldest is the batch's.
-func (d *SharedDB) OldestProgramFetch(ctx context.Context, platform string) (string, error) {
+// ProgramBatchFetch returns the platform's last batch timestamp, empty
+// when no batch has been stored.
+func (d *SharedDB) ProgramBatchFetch(ctx context.Context, platform string) (string, error) {
 	var fetchedAt sql.NullString
 	err := d.db.QueryRowContext(ctx,
-		`SELECT MIN(fetched_at) FROM programs WHERE platform = ?`, platform).
+		`SELECT fetched_at FROM program_batches WHERE platform = ?`, platform).
 		Scan(&fetchedAt)
-	if err != nil {
-		return "", wrap("read program freshness", err)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", nil
+	case err != nil:
+		return "", wrap("read program batch", err)
 	}
 	return fetchedAt.String, nil
 }
@@ -118,8 +96,8 @@ func (d *SharedDB) OldestProgramFetch(ctx context.Context, platform string) (str
 // dropLegacyROEColumns is the version 1 to version 2 schema upgrade:
 // it removes the retired hacktivity_json column from pre-existing
 // caches so new inserts match the current schema.
-func dropLegacyROEColumns(ctx context.Context, db *sql.DB) error {
-	rows, err := db.QueryContext(ctx, `PRAGMA table_info(roe_cache)`)
+func dropLegacyROEColumns(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(roe_cache)`)
 	if err != nil {
 		return fmt.Errorf("inspecting roe_cache: %w", err)
 	}
@@ -146,8 +124,72 @@ func dropLegacyROEColumns(ctx context.Context, db *sql.DB) error {
 	if !found {
 		return nil
 	}
-	if _, err := db.ExecContext(ctx, `ALTER TABLE roe_cache DROP COLUMN hacktivity_json`); err != nil {
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE roe_cache DROP COLUMN hacktivity_json`); err != nil {
 		return fmt.Errorf("dropping legacy hacktivity column: %w", err)
+	}
+	return nil
+}
+
+func backfillProgramBatches(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO program_batches (platform, fetched_at)
+		 SELECT platform, MIN(fetched_at) FROM programs WHERE true
+		 GROUP BY platform ON CONFLICT (platform) DO NOTHING`); err != nil {
+		return fmt.Errorf("backfilling program batches: %w", err)
+	}
+	return nil
+}
+
+func rebuildTablesWithForeignKeys(ctx context.Context, tx *sql.Tx) error {
+	statements := []string{
+		`CREATE TABLE schema_version_new (
+			id      INTEGER PRIMARY KEY CHECK (id = 1),
+			version INTEGER NOT NULL
+		)`,
+		`INSERT INTO schema_version_new (id, version)
+		 SELECT 1, version FROM schema_version ORDER BY rowid LIMIT 1`,
+		`DROP TABLE schema_version`,
+		`ALTER TABLE schema_version_new RENAME TO schema_version`,
+		`DROP INDEX IF EXISTS idx_programs_fetched`,
+		`CREATE TABLE programs_new (
+			platform             TEXT NOT NULL REFERENCES platforms(name) ON DELETE CASCADE,
+			handle               TEXT NOT NULL,
+			name                 TEXT,
+			submission_state     TEXT,
+			offers_bounties      INTEGER NOT NULL DEFAULT 0,
+			currency             TEXT,
+			started_accepting_at TEXT,
+			extra_json           TEXT NOT NULL DEFAULT '',
+			fetched_at           TEXT NOT NULL,
+			PRIMARY KEY (platform, handle)
+		)`,
+		`INSERT INTO programs_new (platform, handle, name, submission_state,
+			offers_bounties, currency, started_accepting_at, extra_json, fetched_at)
+		 SELECT platform, handle, name, submission_state,
+			offers_bounties, currency, started_accepting_at, extra_json, fetched_at
+		 FROM programs`,
+		`DROP TABLE programs`,
+		`ALTER TABLE programs_new RENAME TO programs`,
+		`CREATE INDEX idx_programs_fetched ON programs (platform, fetched_at)`,
+		`CREATE TABLE roe_cache_new (
+			platform        TEXT NOT NULL REFERENCES platforms(name) ON DELETE CASCADE,
+			handle          TEXT NOT NULL,
+			meta_json       TEXT NOT NULL,
+			scope_json      TEXT NOT NULL,
+			policy_json     TEXT,
+			fetched_at      TEXT NOT NULL,
+			PRIMARY KEY (platform, handle)
+		)`,
+		`DELETE FROM roe_cache WHERE platform NOT IN (SELECT name FROM platforms)`,
+		`INSERT INTO roe_cache_new (platform, handle, meta_json, scope_json, policy_json, fetched_at)
+		 SELECT platform, handle, meta_json, scope_json, policy_json, fetched_at FROM roe_cache`,
+		`DROP TABLE roe_cache`,
+		`ALTER TABLE roe_cache_new RENAME TO roe_cache`,
+	}
+	for _, statement := range statements {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("rebuilding cache tables: %w", err)
+		}
 	}
 	return nil
 }
@@ -199,7 +241,7 @@ func scanProgramRow(rows *sql.Rows) (ProgramRow, error) {
 	var offers int
 	err := rows.Scan(&row.Platform, &row.Handle, &row.Name,
 		&row.SubmissionState, &offers, &row.Currency,
-		&row.StartedAcceptingAt, &row.ExtraJSON, &row.FetchedAt)
+		&row.StartedAcceptingAt, &row.ExtraJSON)
 	if err != nil {
 		return ProgramRow{}, wrap("scan program", err)
 	}

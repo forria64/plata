@@ -41,9 +41,17 @@ func TestDocResourceCarriesDoctrine(t *testing.T) {
 			t.Fatalf("doc missing tool %q", tool)
 		}
 	}
+	for _, heading := range []string{
+		"## The three tools", "## The cache model", "## Refusals and failures", "## Boundaries",
+	} {
+		if !strings.Contains(text, heading) {
+			t.Fatalf("doc missing section %q", heading)
+		}
+	}
 	for _, want := range []string{
-		"read-only public program data", "24h", "cached",
-		"unknown_program",
+		"read-only public program data", "cache.ttl_hours", "cached",
+		"unknown_program", "There is no sync tool and no force flag",
+		"leaves the cached data untouched",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("doc missing %q", want)
@@ -62,11 +70,24 @@ func TestDocResourceCarriesDoctrine(t *testing.T) {
 	}
 }
 
-// TestRegisterAttachesDocResource pins the registration path: after
-// Register, the SDK accepts the resource registration (an invalid URI
-// would panic at AddResource time).
+// TestRegisterAttachesDocResource pins the registration path through a
+// real client session: the registered server serves the resource by URI.
 func TestRegisterAttachesDocResource(t *testing.T) {
 	h := newHarness(t)
-	mcpServer := mcp.NewServer(&mcp.Implementation{Name: "plata", Version: "test"}, nil)
-	h.server.Register(mcpServer)
+	session := connectSession(t, h)
+	result, err := session.ReadResource(context.Background(), &mcp.ReadResourceParams{
+		URI: docResourceURI,
+	})
+	if err != nil {
+		t.Fatalf("ReadResource: %v", err)
+	}
+	if len(result.Contents) != 1 {
+		t.Fatalf("contents = %d, want 1", len(result.Contents))
+	}
+	if result.Contents[0].URI != docResourceURI {
+		t.Fatalf("uri = %q, want %q", result.Contents[0].URI, docResourceURI)
+	}
+	if !strings.Contains(result.Contents[0].Text, "list_platforms") {
+		t.Fatal("registered doc resource does not carry the doctrine")
+	}
 }

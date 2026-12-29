@@ -20,9 +20,7 @@ type ROEView struct {
 	Scope     any     `json:"scope"`
 }
 
-// ROEFromRow decodes one cached ROE row into the wire view. Scope
-// falls back to its raw JSON string when decoding fails so a malformed
-// section stays inspectable instead of vanishing.
+// ROEFromRow decodes one cached ROE row into the wire view.
 func ROEFromRow(row store.ROERow, cached bool) (ROEView, error) {
 	meta := Program{}
 	if err := json.Unmarshal([]byte(row.MetaJSON), &meta); err != nil {
@@ -31,7 +29,7 @@ func ROEFromRow(row store.ROERow, cached bool) (ROEView, error) {
 	var scope any
 	if row.ScopeJSON != "" {
 		if err := json.Unmarshal([]byte(row.ScopeJSON), &scope); err != nil {
-			scope = row.ScopeJSON
+			return ROEView{}, fmt.Errorf("decoding cached scope: %w", err)
 		}
 	}
 	return ROEView{

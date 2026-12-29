@@ -53,7 +53,8 @@ type Service struct {
 	enabled  map[string]bool
 	cache    *Cache
 	options  Options
-	now      func() time.Time
+	// Now is the clock seam; tests may replace it.
+	Now func() time.Time
 }
 
 // NewService builds the shared read service.
@@ -68,7 +69,7 @@ func NewService(
 		enabled:  enabled,
 		cache:    cache,
 		options:  options,
-		now:      time.Now,
+		Now:      time.Now,
 	}
 }
 
@@ -76,7 +77,7 @@ func NewService(
 // list unprobed.
 func (s *Service) Platforms(ctx context.Context) (PlatformList, error) {
 	out := PlatformList{
-		CheckedAt: s.now().UTC().Format(time.RFC3339),
+		CheckedAt: s.Now().UTC().Format(time.RFC3339),
 		Platforms: make([]PlatformStatus, 0, len(s.registry.Platforms())),
 	}
 	for _, platform := range s.registry.Platforms() {
@@ -89,13 +90,21 @@ func (s *Service) Platforms(ctx context.Context) (PlatformList, error) {
 		if status.Enabled {
 			health, err := platform.Health(ctx)
 			if err != nil {
-				return PlatformList{}, fmt.Errorf("probing %s: %w", platform.Name(), err)
+				if ctx.Err() != nil {
+					return PlatformList{}, fmt.Errorf("probing %s: %w", platform.Name(), err)
+				}
+				reachable := false
+				authenticated := false
+				status.Reachable = &reachable
+				status.Authenticated = &authenticated
+				status.Detail = err.Error()
+			} else {
+				reachable := health.Reachable
+				authenticated := health.Authenticated
+				status.Reachable = &reachable
+				status.Authenticated = &authenticated
+				status.Detail = health.Detail
 			}
-			reachable := health.Reachable
-			authenticated := health.Authenticated
-			status.Reachable = &reachable
-			status.Authenticated = &authenticated
-			status.Detail = health.Detail
 		}
 		out.Platforms = append(out.Platforms, status)
 	}
@@ -115,11 +124,14 @@ func (s *Service) Programs(
 		return ProgramList{}, fmt.Errorf("%w: %q", ErrPlatformDisabled, platformName)
 	}
 	if filters.Sort != "" && !ValidSort(filters.Sort) {
-		return ProgramList{}, fmt.Errorf("%w: unknown sort %q; valid values: age, handle, name",
-			ErrInvalidVocabulary, filters.Sort)
+		return ProgramList{}, fmt.Errorf("%w: unknown sort %q; valid values: %s",
+			ErrInvalidVocabulary, filters.Sort, sortVocabularyText())
 	}
 	if filters.Limit < 0 {
-		return ProgramList{}, fmt.Errorf("%w: limit must be at least 1", ErrInvalidInput)
+		return ProgramList{}, fmt.Errorf("%w: limit must be zero or positive", ErrInvalidInput)
+	}
+	if err := ValidateProgramFilters(filters); err != nil {
+		return ProgramList{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 	result, err := s.cache.Programs(ctx, platform)
 	if err != nil {
@@ -132,7 +144,7 @@ func (s *Service) Programs(
 	}
 	shown, count, err := FilterPrograms(result.Rows, filters)
 	if err != nil {
-		return ProgramList{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		return ProgramList{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 	programs := make([]Program, 0, len(shown))
 	for _, row := range shown {

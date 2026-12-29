@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/forria/plata/internal/config"
 )
@@ -27,21 +26,15 @@ func h1TestConfig(pageSize int) config.H1Config {
 	}
 }
 
-// newTestH1 wires the client at an httptest server. The handler runs
-// through a fresh requestLog the function returns, so callers that need
-// request history must wrap their handler with the returned log's wrap
-// method before passing it in; use newTestH1Wrapped for that.
-func newTestH1(t *testing.T, cfg config.H1Config, handler http.Handler) (
-	*H1Platform, *requestLog,
-) {
+// newTestH1 wires the client at an httptest server.
+func newTestH1(t *testing.T, cfg config.H1Config, handler http.Handler) *H1Platform {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	log := &requestLog{}
 	platform := NewH1(cfg, config.H1Secret{Identifier: "user", Token: "tok"})
 	platform.http = server.Client()
 	platform.baseURL = server.URL
-	return platform, log
+	return platform
 }
 
 // newTestH1Wrapped builds the platform with the handler wrapped in its
@@ -50,12 +43,9 @@ func newTestH1(t *testing.T, cfg config.H1Config, handler http.Handler) (
 func newTestH1Wrapped(t *testing.T, cfg config.H1Config,
 	build func(log *requestLog) http.Handler,
 ) (*H1Platform, *requestLog) {
-	var log *requestLog
-	var platform *H1Platform
-	// The handler needs the log before newTestH1 creates it, so build
-	// in two steps: reserve the log, then construct against it.
-	log = &requestLog{}
-	platform, _ = newTestH1(t, cfg, build(log))
+	t.Helper()
+	log := &requestLog{}
+	platform := newTestH1(t, cfg, build(log))
 	return platform, log
 }
 
@@ -148,7 +138,7 @@ func TestProgramsPaginatesUntilShortPage(t *testing.T) {
 	if err := json.Unmarshal(programs[0].Extra, &extraFields); err != nil {
 		t.Fatalf("extra not an object: %v", err)
 	}
-	for _, name := range strippedAttributeNames {
+	for _, name := range []string{"policy", "profile_picture"} {
 		if _, ok := extraFields[name]; ok {
 			t.Fatalf("extra must not carry %q: %s", name, programs[0].Extra)
 		}
@@ -165,7 +155,7 @@ func TestProgramsPaginatesUntilShortPage(t *testing.T) {
 }
 
 func TestProgramsExhaustsMaxPagesLoudly(t *testing.T) {
-	platform, _ := newTestH1(t, h1TestConfig(2),
+	platform := newTestH1(t, h1TestConfig(2),
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(programPage("alpha", "beta")))
 		}))
@@ -176,7 +166,7 @@ func TestProgramsExhaustsMaxPagesLoudly(t *testing.T) {
 }
 
 func TestProgramWithoutHandleFailsLoudly(t *testing.T) {
-	platform, _ := newTestH1(t, h1TestConfig(2),
+	platform := newTestH1(t, h1TestConfig(2),
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"data":[{"attributes":{"name":"no handle"}}]}`))
 		}))
@@ -212,6 +202,24 @@ func TestHealthDistinguishesAuthFromTransport(t *testing.T) {
 	if health.Reachable || health.Authenticated {
 		t.Fatalf("transport failure must read unreachable: %+v", health)
 	}
+
+	serverError := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+	defer serverError.Close()
+	degraded := NewH1(h1TestConfig(100), config.H1Secret{})
+	degraded.baseURL = serverError.URL
+	health, err = degraded.Health(context.Background())
+	if err != nil {
+		t.Fatalf("Health HTTP error: %v", err)
+	}
+	if !health.Reachable || health.Authenticated {
+		t.Fatalf("HTTP 500 must read reachable-but-unauthenticated: %+v", health)
+	}
+	if !strings.Contains(health.Detail, "HTTP 500") {
+		t.Fatalf("HTTP 500 detail missing: %+v", health)
+	}
 }
 
 func TestAuthErrorSurfacesFor401And403(t *testing.T) {
@@ -220,7 +228,8 @@ func TestAuthErrorSurfacesFor401And403(t *testing.T) {
 			http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(status)
 			}))
-		platform := NewH1(h1TestConfig(100), config.H1Secret{})
+		platform := NewH1(h1TestConfig(100),
+			config.H1Secret{Identifier: "user", Token: "tok"})
 		platform.baseURL = server.URL
 		_, err := platform.Programs(context.Background())
 		server.Close()
@@ -288,7 +297,7 @@ func TestROEComposesTwoCalls(t *testing.T) {
 	if err := json.Unmarshal(document.Meta.Extra, &metaExtra); err != nil {
 		t.Fatalf("meta extra not an object: %v", err)
 	}
-	for _, name := range strippedAttributeNames {
+	for _, name := range []string{"policy", "profile_picture"} {
 		if _, ok := metaExtra[name]; ok {
 			t.Fatalf("meta extra must not carry %q: %s", name, document.Meta.Extra)
 		}
@@ -304,7 +313,7 @@ func TestROEComposesTwoCalls(t *testing.T) {
 }
 
 func TestROEUnknownHandleRefused(t *testing.T) {
-	platform, _ := newTestH1(t, h1TestConfig(2),
+	platform := newTestH1(t, h1TestConfig(2),
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/v1/hackers/programs/ghost" {
 				w.WriteHeader(http.StatusNotFound)
@@ -324,7 +333,7 @@ func TestROEUnknownHandleRefused(t *testing.T) {
 // failure naming the endpoint, never as the unknown-program sentinel.
 func TestROESubresource404IsNotUnknownProgram(t *testing.T) {
 	for _, subPath := range []string{"/structured_scopes"} {
-		platform, _ := newTestH1(t, h1TestConfig(2),
+		platform := newTestH1(t, h1TestConfig(2),
 			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, subPath) {
 					w.WriteHeader(http.StatusNotFound)
@@ -347,7 +356,7 @@ func TestROESubresource404IsNotUnknownProgram(t *testing.T) {
 }
 
 func TestROEInvalidHandleRejectedBeforeNetwork(t *testing.T) {
-	platform, _ := newTestH1(t, h1TestConfig(2),
+	platform := newTestH1(t, h1TestConfig(2),
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			t.Fatal("invalid handle must not reach the network")
 		}))
@@ -356,15 +365,19 @@ func TestROEInvalidHandleRejectedBeforeNetwork(t *testing.T) {
 	}
 }
 
-func TestScopePacingSpacesRequests(t *testing.T) {
-	pace := 100 * time.Millisecond
-	cfg := h1TestConfig(2)
-	cfg.ScopePaceSeconds = pace.Seconds()
+type countingWaiter struct {
+	calls int
+	err   error
+}
 
-	platform, _ := newTestH1(t, cfg,
+func (w *countingWaiter) Wait(context.Context) error {
+	w.calls++
+	return w.err
+}
+
+func TestScopePacingWaitsBeforeEachScopePage(t *testing.T) {
+	platform := newTestH1(t, h1TestConfig(2),
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// Page 1 returns a full page (2 of 2) so the walk continues
-			// to page 2; page 2 is short and stops it.
 			switch {
 			case strings.HasSuffix(r.URL.Path, "/structured_scopes"):
 				switch r.URL.Query().Get("page[number]") {
@@ -379,14 +392,19 @@ func TestScopePacingSpacesRequests(t *testing.T) {
 				_, _ = w.Write([]byte(detailPayload("example")))
 			}
 		}))
-	// Two scope pages must take at least one pace interval.
+	scopePace := &countingWaiter{}
+	generalPace := &countingWaiter{}
+	platform.scopePace = scopePace
+	platform.generalPace = generalPace
 
-	started := time.Now()
 	if _, err := platform.ROE(context.Background(), "example"); err != nil {
 		t.Fatalf("ROE: %v", err)
 	}
-	if elapsed := time.Since(started); elapsed < pace {
-		t.Fatalf("two scope pages completed in %v, pacing did not engage", elapsed)
+	if scopePace.calls != 2 {
+		t.Fatalf("scope pace calls = %d, want one per scope page (2)", scopePace.calls)
+	}
+	if generalPace.calls != 3 {
+		t.Fatalf("general pace calls = %d, want one per request (3)", generalPace.calls)
 	}
 }
 

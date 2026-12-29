@@ -1,4 +1,4 @@
-# Default plata TUI theme, inspired by the warm Gruvbox-based Crush palette.
+# Default plata TUI theme, a warm Gruvbox-based palette.
 #
 # This file is binary-owned. Every startup rewrites
 # config/themes/default.toml from the embedded copy. To customize it,
@@ -7,8 +7,9 @@
 # value from the base theme. Unknown keys fail startup.
 #
 # Define another theme by creating config/themes/<name>.toml with
-# name = "<name>", then set tui.theme_name = "<name>". Optional overlays
-# live under config/themes/<name>/*.toml.
+# schema_version = 1, name = "<name>", and a complete light and dark
+# palette, then set tui.theme_name = "<name>". Optional overlays live
+# under config/themes/<name>/*.toml and may omit keys to keep base values.
 
 schema_version = 1
 name = "default"
@@ -18,9 +19,7 @@ text = "#2f2424"
 muted = "#6b5456"
 accent = "#b84b00"
 link = { fg = "#b03060", underline = true }
-meta = "#7c6f64"
-info = "#9a3f6b"
-success = "#4f6b10"
+meta = "#ffa5a3"
 warning = "#8a5a00"
 error = "#b3261e"
 
@@ -29,8 +28,6 @@ text = "#eccacc"
 muted = "#d4a8aa"
 accent = "#ff7001"
 link = { fg = "#ffa5a3", underline = true }
-meta = "#bdae93"
-info = "#f79492"
-success = "#a9b665"
+meta = "#ffa5a3"
 warning = "#f0c040"
 error = "#ff5f5f"

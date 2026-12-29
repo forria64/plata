@@ -11,11 +11,12 @@ import (
 // database predates the target schema version.
 type schemaUpgrade struct {
 	version int
-	apply   func(context.Context, *sql.DB) error
+	apply   func(context.Context, *sql.Tx) error
 }
 
 // migrate applies the schema idempotently, runs any pending versioned
-// upgrades, and stamps the version. A database written by a newer
+// upgrades, and stamps the version. Schema creation, upgrades, and the
+// version stamp share one transaction. A database written by a newer
 // schema fails loudly instead of half-working. Columns added or dropped
 // after the first release go through a new idempotent upgrade step
 // introduced with that release: CREATE TABLE IF NOT EXISTS cannot
@@ -23,13 +24,19 @@ type schemaUpgrade struct {
 func migrate(
 	ctx context.Context, db *sql.DB, schemaSQL string, version int, upgrades ...schemaUpgrade,
 ) error {
-	if _, err := db.ExecContext(ctx, schemaSQL); err != nil {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("beginning schema migration: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, schemaSQL); err != nil {
 		return fmt.Errorf("applying schema: %w", err)
 	}
 
 	var current int
-	err := db.QueryRowContext(ctx,
-		`SELECT version FROM schema_version`).Scan(&current)
+	err = tx.QueryRowContext(ctx,
+		`SELECT version FROM schema_version ORDER BY rowid LIMIT 1`).Scan(&current)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		current = 0
@@ -40,26 +47,27 @@ func migrate(
 			current, version)
 	}
 	if current >= version {
-		return nil
+		return tx.Commit()
 	}
-	for _, upgrade := range upgrades {
-		if upgrade.version <= current || upgrade.version > version {
-			continue
-		}
-		if err := upgrade.apply(ctx, db); err != nil {
-			return fmt.Errorf("upgrading schema to version %d: %w", upgrade.version, err)
+	if current > 0 {
+		for _, upgrade := range upgrades {
+			if upgrade.version <= current || upgrade.version > version {
+				continue
+			}
+			if err := upgrade.apply(ctx, tx); err != nil {
+				return fmt.Errorf("upgrading schema to version %d: %w", upgrade.version, err)
+			}
 		}
 	}
-	if current == 0 {
-		if _, err := db.ExecContext(ctx,
-			`INSERT INTO schema_version (version) VALUES (?)`, version); err != nil {
-			return fmt.Errorf("stamping schema version: %w", err)
-		}
-		return nil
+	if _, err := tx.ExecContext(ctx, `DELETE FROM schema_version`); err != nil {
+		return fmt.Errorf("resetting schema version: %w", err)
 	}
-	if _, err := db.ExecContext(ctx,
-		`UPDATE schema_version SET version = ?`, version); err != nil {
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO schema_version (version) VALUES (?)`, version); err != nil {
 		return fmt.Errorf("stamping schema version: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing schema migration: %w", err)
 	}
 	return nil
 }

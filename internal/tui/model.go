@@ -93,8 +93,12 @@ type App struct {
 	isFilterEditing bool
 	filterInput     string
 
-	alert      *alert
+	alerts     map[screenID]*alert
 	helpOffset int
+
+	platformsCancel context.CancelFunc
+	programsCancel  context.CancelFunc
+	roeCancel       context.CancelFunc
 }
 
 // NewModel builds the root model with the given service and options.
@@ -123,6 +127,7 @@ func NewModel(service Service, options Options) *App {
 		spinner:   spinner.New(spinner.WithSpinner(spinner.MiniDot)),
 		screen:    screenPlatforms,
 		overlay:   overlayNone,
+		alerts:    map[screenID]*alert{},
 		platforms: loadState[query.PlatformList]{status: loadLoading},
 	}
 }
@@ -137,18 +142,33 @@ func (m *App) Close() {
 // Init starts the first read, the spinner, and the background probe
 // when the theme resolves the terminal background automatically.
 func (m *App) Init() tea.Cmd {
-	m.generation++
-	m.platforms.generation = m.generation
-	m.platforms.status = loadLoading
+	generation := m.nextGeneration()
+	beginLoad(&m.platforms, generation)
 	m.isSpinning = true
 	commands := []tea.Cmd{
-		loadPlatformsCmd(m.readContext(), m.service, m.generation),
+		loadPlatformsCmd(m.beginRead(&m.platformsCancel), m.service, generation),
 		m.spinner.Tick,
 	}
 	if m.themeMode == "auto" {
 		commands = append(commands, tea.RequestBackgroundColor)
 	}
 	return tea.Batch(commands...)
+}
+
+func (m *App) beginRead(cancel *context.CancelFunc) context.Context {
+	if *cancel != nil {
+		(*cancel)()
+	}
+	ctx, stop := context.WithCancel(m.readContext())
+	*cancel = stop
+	return ctx
+}
+
+func (m *App) finishRead(cancel *context.CancelFunc) {
+	if *cancel != nil {
+		(*cancel)()
+		*cancel = nil
+	}
 }
 
 func (m *App) nextGeneration() uint64 {
@@ -174,7 +194,7 @@ func (m *App) quit() tea.Cmd {
 }
 
 func (m *App) bodyHeight() int {
-	height := m.height - 9
+	height := m.height - 8
 	if height < 1 {
 		return 1
 	}
@@ -254,9 +274,6 @@ func (m *App) ensurePlatformWindow() {
 
 func (m *App) ensureProgramWindow() {
 	rows := m.listRowSlots()
-	if m.programs.data.Count > 0 && rows > 1 {
-		rows--
-	}
 	m.programCursor, m.programOffset = ensureWindow(
 		m.programCursor, m.programOffset, len(m.visiblePrograms()), rows)
 }

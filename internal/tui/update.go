@@ -59,10 +59,11 @@ func (m *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !applyLoaded(&m.platforms, typed.generation, typed.data, typed.err, typed.updatedAt) {
 			return m, nil
 		}
+		m.finishRead(&m.platformsCancel)
 		if typed.err != nil {
-			m.addError(typed.err.Error())
+			m.addError(screenPlatforms, typed.err.Error())
 		} else {
-			m.clearAlert()
+			m.clearAlert(screenPlatforms)
 		}
 		m.clampCursors()
 		return m, nil
@@ -73,10 +74,11 @@ func (m *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !applyLoaded(&m.programs, typed.generation, typed.data, typed.err, typed.updatedAt) {
 			return m, nil
 		}
+		m.finishRead(&m.programsCancel)
 		if typed.err != nil {
-			m.addError(typed.err.Error())
+			m.addError(screenPrograms, typed.err.Error())
 		} else {
-			m.clearAlert()
+			m.clearAlert(screenPrograms)
 		}
 		m.ensureProgramWindow()
 		return m, nil
@@ -87,10 +89,11 @@ func (m *App) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !applyLoaded(&m.roe, typed.generation, typed.data, typed.err, typed.updatedAt) {
 			return m, nil
 		}
+		m.finishRead(&m.roeCancel)
 		if typed.err != nil {
-			m.addError(typed.err.Error())
+			m.addError(screenROE, typed.err.Error())
 		} else {
-			m.clearAlert()
+			m.clearAlert(screenROE)
 		}
 		m.clampROEOffset()
 		return m, nil
@@ -172,7 +175,7 @@ func (m *App) handlePlatformKey(msg tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		if !row.Enabled {
-			m.addWarning("platform " + row.Name + " is disabled")
+			m.addWarning(screenPlatforms, "platform "+row.Name+" is disabled")
 			return nil
 		}
 		m.platform = row.Name
@@ -223,6 +226,14 @@ func (m *App) handleProgramKey(msg tea.KeyPressMsg) tea.Cmd {
 	case key.Matches(msg, m.keys.Refresh):
 		return m.reloadPrograms()
 	case key.Matches(msg, m.keys.Back):
+		if m.filter != "" || m.filterInput != "" {
+			m.filter = ""
+			m.filterInput = ""
+			m.programCursor = 0
+			m.programOffset = 0
+			return m.reloadPrograms()
+		}
+		m.finishRead(&m.programsCancel)
 		m.screen = screenPlatforms
 		m.filter = ""
 		m.filterInput = ""
@@ -235,10 +246,10 @@ func (m *App) handleProgramKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.handle = row.Handle
 		m.roeOffset = 0
 		m.screen = screenROE
-		m.roe = loadState[query.ROEView]{status: loadLoading}
+		m.roe = loadState[query.ROEView]{}
 		generation := m.nextGeneration()
-		m.roe.generation = generation
-		return loadROECmd(m.readContext(), m.service, m.platform, m.handle, generation)
+		beginLoad(&m.roe, generation)
+		return loadROECmd(m.beginRead(&m.roeCancel), m.service, m.platform, m.handle, generation)
 	}
 	m.ensureProgramWindow()
 	return nil
@@ -247,6 +258,7 @@ func (m *App) handleProgramKey(msg tea.KeyPressMsg) tea.Cmd {
 func (m *App) handleROEKey(msg tea.KeyPressMsg) tea.Cmd {
 	switch {
 	case key.Matches(msg, m.keys.Back):
+		m.finishRead(&m.roeCancel)
 		m.screen = screenPrograms
 		m.ensureProgramWindow()
 	case key.Matches(msg, m.keys.Refresh):
@@ -294,13 +306,13 @@ func (m *App) handleFilterInput(msg tea.KeyPressMsg) tea.Cmd {
 func (m *App) reloadPlatforms() tea.Cmd {
 	generation := m.nextGeneration()
 	beginLoad(&m.platforms, generation)
-	return loadPlatformsCmd(m.readContext(), m.service, generation)
+	return loadPlatformsCmd(m.beginRead(&m.platformsCancel), m.service, generation)
 }
 
 func (m *App) reloadPrograms() tea.Cmd {
 	generation := m.nextGeneration()
 	beginLoad(&m.programs, generation)
-	return loadProgramsCmd(m.readContext(), m.service, m.platform, query.ProgramFilters{
+	return loadProgramsCmd(m.beginRead(&m.programsCancel), m.service, m.platform, query.ProgramFilters{
 		Query:     m.filter,
 		Sort:      query.SortAge,
 		Unlimited: true,
@@ -310,7 +322,7 @@ func (m *App) reloadPrograms() tea.Cmd {
 func (m *App) handleROERefresh() tea.Cmd {
 	generation := m.nextGeneration()
 	beginLoad(&m.roe, generation)
-	return loadROECmd(m.readContext(), m.service, m.platform, m.handle, generation)
+	return loadROECmd(m.beginRead(&m.roeCancel), m.service, m.platform, m.handle, generation)
 }
 
 func trimLastRune(value string) string {
@@ -323,9 +335,10 @@ func trimLastRune(value string) string {
 
 func beginLoad[T any](state *loadState[T], generation uint64) {
 	state.generation = generation
-	state.err = nil
-	state.isStale = false
 	state.status = loadLoading
+	if !state.hasData {
+		state.isStale = false
+	}
 }
 
 func applyLoaded[T any](
@@ -337,13 +350,11 @@ func applyLoaded[T any](
 	if err != nil {
 		state.isStale = state.hasData
 		state.status = loadError
-		state.err = err
 		return true
 	}
 	state.data = data
 	state.hasData = true
 	state.status = loadLoaded
-	state.err = nil
 	state.isStale = false
 	state.updatedAt = updatedAt
 	return true
@@ -381,18 +392,22 @@ func (m *App) clampHelpOffset() {
 	}
 }
 
-func (m *App) addWarning(text string) {
-	m.addAlert(alertWarning, sanitizeText(text))
+func (m *App) addWarning(screen screenID, text string) {
+	m.addAlert(screen, alertWarning, text)
 }
 
-func (m *App) addError(text string) {
-	m.addAlert(alertError, sanitizeText(text))
+func (m *App) addError(screen screenID, text string) {
+	m.addAlert(screen, alertError, text)
 }
 
-func (m *App) addAlert(level alertLevel, text string) {
-	m.alert = &alert{level: level, text: text}
+func (m *App) addAlert(screen screenID, level alertLevel, text string) {
+	m.alerts[screen] = &alert{level: level, text: sanitizeText(text)}
 }
 
-func (m *App) clearAlert() {
-	m.alert = nil
+func (m *App) alertFor(screen screenID) *alert {
+	return m.alerts[screen]
+}
+
+func (m *App) clearAlert(screen screenID) {
+	delete(m.alerts, screen)
 }

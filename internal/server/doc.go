@@ -33,7 +33,7 @@ func (s *Server) registerDoc(mcpServer *mcp.Server) {
 		URI:  docResourceURI,
 		Name: "plata usage",
 		Description: "The server's usage doctrine: the three tools, the " +
-			"24h cache model, and the refusal vocabulary.",
+			"configured TTL cache model, and the refusal vocabulary.",
 		MIMEType: "text/markdown",
 	}, s.readDoc)
 }

@@ -31,17 +31,48 @@ func programRows() []store.ProgramRow {
 
 func TestFilterProgramsQueryAndFlags(t *testing.T) {
 	rows := programRows()
-	bounties := true
 	shown, total, err := FilterPrograms(rows, ProgramFilters{
-		Query:          "alp",
-		OffersBounties: &bounties,
+		Query: "labs",
+		Sort:  SortHandle,
+	})
+	if err != nil {
+		t.Fatalf("FilterPrograms name query: %v", err)
+	}
+	if total != 1 || len(shown) != 1 || shown[0].Handle != "alpha" {
+		t.Fatalf("name query wrong: total=%d shown=%+v", total, shown)
+	}
+	shown, total, err = FilterPrograms(rows, ProgramFilters{
+		Query: "gamm",
+		Sort:  SortHandle,
+	})
+	if err != nil {
+		t.Fatalf("FilterPrograms handle query: %v", err)
+	}
+	if total != 1 || shown[0].Handle != "gamma" {
+		t.Fatalf("handle query wrong: total=%d shown=%+v", total, shown)
+	}
+
+	withBounties := true
+	shown, total, err = FilterPrograms(rows, ProgramFilters{
+		OffersBounties: &withBounties,
 		Sort:           SortHandle,
 	})
 	if err != nil {
-		t.Fatalf("FilterPrograms: %v", err)
+		t.Fatalf("FilterPrograms bounty: %v", err)
 	}
-	if total != 1 || len(shown) != 1 || shown[0].Handle != "alpha" {
-		t.Fatalf("query filter wrong: total=%d shown=%+v", total, shown)
+	if total != 2 || shown[0].Handle != "alpha" || shown[1].Handle != "gamma" {
+		t.Fatalf("bounty filter wrong: total=%d shown=%+v", total, shown)
+	}
+	withoutBounties := false
+	shown, total, err = FilterPrograms(rows, ProgramFilters{
+		OffersBounties: &withoutBounties,
+		Sort:           SortHandle,
+	})
+	if err != nil {
+		t.Fatalf("FilterPrograms no bounty: %v", err)
+	}
+	if total != 1 || shown[0].Handle != "beta" {
+		t.Fatalf("non-bounty filter wrong: total=%d shown=%+v", total, shown)
 	}
 
 	shown, total, err = FilterPrograms(rows, ProgramFilters{
@@ -68,10 +99,37 @@ func TestFilterProgramsDateBoundsExcludeUndated(t *testing.T) {
 		t.Fatalf("date bounds wrong: total=%d shown=%+v", total, shown)
 	}
 
+	rows := programRows()
+	endOfDay := "2026-01-31T15:00:00Z"
+	rows = append(rows, store.ProgramRow{
+		Platform: "h1", Handle: "same-day", StartedAcceptingAt: &endOfDay,
+	})
+	shown, total, err = FilterPrograms(rows, ProgramFilters{
+		StartedBefore: "2026-01-31",
+		Sort:          SortAge,
+	})
+	if err != nil {
+		t.Fatalf("FilterPrograms before: %v", err)
+	}
+	found := false
+	for _, row := range shown {
+		if row.Handle == "same-day" {
+			found = true
+		}
+	}
+	if !found || total != 2 {
+		t.Fatalf("date-only upper bound must include the whole day: total=%d shown=%+v", total, shown)
+	}
+
 	if _, _, err := FilterPrograms(programRows(), ProgramFilters{
 		StartedAfter: "not-a-date",
 	}); err == nil {
 		t.Fatal("bad started_after must fail")
+	}
+	if _, _, err := FilterPrograms(programRows(), ProgramFilters{
+		StartedBefore: "not-a-date",
+	}); err == nil {
+		t.Fatal("bad started_before must fail")
 	}
 }
 
@@ -105,7 +163,7 @@ func TestFilterProgramsSortAndLimit(t *testing.T) {
 }
 
 func TestValidSortVocabulary(t *testing.T) {
-	for _, value := range []string{SortAge, SortHandle, SortName} {
+	for _, value := range []string{"age", "handle", "name"} {
 		if !ValidSort(value) {
 			t.Fatalf("%q must validate", value)
 		}
@@ -134,7 +192,7 @@ func TestROEFromRowDecodesSections(t *testing.T) {
 		Handle:     "alpha",
 		MetaJSON:   `{"handle":"alpha","platform":"h1"}`,
 		ScopeJSON:  `[{"asset_identifier":"example.com"}]`,
-		PolicyJSON: strPtr("rules"),
+		PolicyJSON: nil,
 		FetchedAt:  "2026-12-10T00:00:00Z",
 	}
 	view, err := ROEFromRow(row, true)
@@ -145,31 +203,75 @@ func TestROEFromRowDecodesSections(t *testing.T) {
 		t.Fatalf("meta wrong: %+v", view)
 	}
 	if view.Meta.Handle != "alpha" || view.Meta.Platform != "h1" {
-		t.Fatalf("meta decode wrong: %+v", view.Meta)
+		t.Fatalf("meta decode wrong: %+v", view)
 	}
 	scope, ok := view.Scope.([]any)
 	if !ok || len(scope) != 1 {
 		t.Fatalf("scope not decoded: %+v", view.Scope)
+	}
+	if view.Policy != nil {
+		t.Fatalf("nil policy must stay nil: %+v", view.Policy)
+	}
+	row.PolicyJSON = strPtr("rules")
+	view, err = ROEFromRow(row, true)
+	if err != nil {
+		t.Fatalf("ROEFromRow policy: %v", err)
 	}
 	if view.Policy == nil || *view.Policy != "rules" {
 		t.Fatalf("policy lost: %+v", view.Policy)
 	}
 }
 
-func TestROEFromRowRejectsMalformedMeta(t *testing.T) {
-	_, err := ROEFromRow(store.ROERow{MetaJSON: "not-json"}, false)
-	if err == nil {
+func TestROEFromRowRejectsMalformedMetaAndScope(t *testing.T) {
+	if _, err := ROEFromRow(store.ROERow{MetaJSON: "not-json", ScopeJSON: "[]"}, false); err == nil {
 		t.Fatal("malformed meta must fail")
+	}
+	if _, err := ROEFromRow(store.ROERow{MetaJSON: `{}`, ScopeJSON: "not-json"}, false); err == nil {
+		t.Fatal("malformed scope must fail")
+	}
+}
+
+func TestFilterProgramsSortsParsedTimestampsAndTies(t *testing.T) {
+	rows := []store.ProgramRow{
+		{Platform: "h1", Handle: "offset", StartedAcceptingAt: strPtr("2026-01-10T00:00:00+05:00")},
+		{Platform: "h1", Handle: "utc", StartedAcceptingAt: strPtr("2026-01-09T23:00:00Z")},
+		{Platform: "h1", Handle: "bad", StartedAcceptingAt: strPtr("not-a-date")},
+		{Platform: "h1", Handle: "glued", StartedAcceptingAt: nil},
+	}
+	shown, _, err := FilterPrograms(rows, ProgramFilters{Sort: SortAge})
+	if err != nil {
+		t.Fatalf("FilterPrograms age: %v", err)
+	}
+	handles := []string{shown[0].Handle, shown[1].Handle, shown[2].Handle, shown[3].Handle}
+	if !slices.Equal(handles, []string{"utc", "offset", "bad", "glued"}) {
+		t.Fatalf("parsed age order wrong: %v", handles)
+	}
+
+	tied := []store.ProgramRow{
+		{Platform: "h1", Handle: "Beta", StartedAcceptingAt: nil},
+		{Platform: "h1", Handle: "alpha", StartedAcceptingAt: nil},
+		{Platform: "h1", Handle: "beta", StartedAcceptingAt: nil},
+	}
+	shown, _, err = FilterPrograms(tied, ProgramFilters{Sort: SortHandle})
+	if err != nil {
+		t.Fatalf("FilterPrograms handle tie: %v", err)
+	}
+	handles = []string{shown[0].Handle, shown[1].Handle, shown[2].Handle}
+	if !slices.Equal(handles, []string{"alpha", "Beta", "beta"}) {
+		t.Fatalf("handle tie order not deterministic: %v", handles)
 	}
 }
 
 func TestOptionsLimitOrDefault(t *testing.T) {
-	options := Options{DefaultLimit: 50}
-	if got := options.LimitOrDefault(0); got != 50 {
+	options := Options{DefaultLimit: 7}
+	if got := options.LimitOrDefault(0); got != 7 {
 		t.Fatalf("zero limit = %d, want default", got)
 	}
-	if got := options.LimitOrDefault(7); got != 7 {
-		t.Fatalf("explicit limit = %d, want 7", got)
+	if got := options.LimitOrDefault(-3); got != 7 {
+		t.Fatalf("negative limit = %d, want default", got)
+	}
+	if got := options.LimitOrDefault(3); got != 3 {
+		t.Fatalf("explicit limit = %d, want 3", got)
 	}
 }
 

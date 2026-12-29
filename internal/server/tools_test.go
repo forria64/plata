@@ -19,12 +19,16 @@ var opsJSON []byte
 // is the tool contract, so a key dropped from an output shape or a
 // refusal reason renamed fails here.
 func TestOpTable(t *testing.T) {
-	h := newHarness(t)
 	var ops []op
 	if err := json.Unmarshal(opsJSON, &ops); err != nil {
 		t.Fatalf("decoding ops.json: %v", err)
 	}
-	h.run(ops)
+	for _, operation := range ops {
+		t.Run(operation.Name, func(t *testing.T) {
+			h := newHarness(t)
+			h.runOperation(t, operation)
+		})
+	}
 }
 
 // TestListPlatformsShape checks the probe row fields the op table's
@@ -56,7 +60,7 @@ func TestListPlatformsShape(t *testing.T) {
 	}
 
 	// A disabled platform lists unprobed with null fields.
-	h.server.Enabled["h1"] = false
+	h.enabled["h1"] = false
 	res, err = h.server.listPlatforms(context.Background(), testRequest(nil))
 	if err != nil {
 		t.Fatalf("listPlatforms disabled: %v", err)
@@ -132,11 +136,29 @@ func TestListProgramsStartedBounds(t *testing.T) {
 		t.Fatalf("undated programs must be excluded when bounds are set: %d", out.Count)
 	}
 
+	fetchesBefore := h.fake.fetchCount()
 	res, _ = h.server.listPrograms(context.Background(), "h1",
 		listProgramsInput{StartedAfter: "not-a-date"})
 	outcome := decodeOutcome(t, res)
 	if outcome.Status != StatusRefused || outcome.Reason != ReasonInvalidInput {
 		t.Fatalf("bad date must refuse: %+v", outcome)
+	}
+	if h.fake.fetchCount() != fetchesBefore {
+		t.Fatalf("invalid date must not trigger a fetch: fetches=%d before=%d",
+			h.fake.fetchCount(), fetchesBefore)
+	}
+}
+
+func TestInvalidDateRefusesBeforeCacheFetch(t *testing.T) {
+	h := newHarness(t)
+	res, _ := h.server.listPrograms(context.Background(), "h1",
+		listProgramsInput{StartedAfter: "not-a-date"})
+	outcome := decodeOutcome(t, res)
+	if outcome.Status != StatusRefused || outcome.Reason != ReasonInvalidInput {
+		t.Fatalf("bad date must refuse: %+v", outcome)
+	}
+	if h.fake.fetchCount() != 0 {
+		t.Fatalf("invalid date must refuse before cache fetch: fetches=%d", h.fake.fetchCount())
 	}
 }
 
@@ -177,6 +199,20 @@ func TestCacheFailureLeavesOldRows(t *testing.T) {
 	if h.fake.fetchCount() != fetchesAfterFirst+1 {
 		t.Fatalf("the failed refresh must still have attempted the fetch: %d",
 			h.fake.fetchCount())
+	}
+
+	// The failed refresh must leave the old batch intact and serveable.
+	h.cache.Now = func() time.Time {
+		return time.Date(2026, 12, 10, 12, 30, 0, 0, time.UTC)
+	}
+	oldRes, _ := h.server.listPrograms(context.Background(), "h1", listProgramsInput{})
+	var oldOut listProgramsOutput
+	decodeStructured(t, oldRes, &oldOut)
+	if !oldOut.Cached || oldOut.Count != 3 {
+		t.Fatalf("old cached rows must survive a failed refresh: %+v", oldOut)
+	}
+	h.cache.Now = func() time.Time {
+		return time.Date(2026, 12, 11, 13, 0, 0, 0, time.UTC)
 	}
 
 	// The cache still serves after recovery: the failure changed
@@ -399,7 +435,7 @@ func TestListProgramsRejectsNegativeLimit(t *testing.T) {
 
 func TestDisabledPlatformRefusedAcrossReads(t *testing.T) {
 	h := newHarness(t)
-	h.server.Enabled["h1"] = false
+	h.enabled["h1"] = false
 
 	res, _ := h.server.listPrograms(context.Background(), "h1", listProgramsInput{})
 	outcome := decodeOutcome(t, res)
@@ -426,5 +462,71 @@ func TestStorageFailureReportedAsStorage(t *testing.T) {
 	outcome := decodeOutcome(t, res)
 	if outcome.Status != StatusFailed || outcome.Reason != ReasonStorage {
 		t.Fatalf("outcome = %+v, want failed/storage", outcome)
+	}
+}
+
+func TestListProgramsToolRejectsMalformedOrUnknownArguments(t *testing.T) {
+	h := newHarness(t)
+	for _, raw := range []string{`{`, `{"platform":"h1","limt":5}`} {
+		res, _ := h.server.listProgramsTool(context.Background(),
+			testRequest(json.RawMessage(raw)))
+		outcome := decodeOutcome(t, res)
+		if outcome.Status != StatusRefused || outcome.Reason != ReasonInvalidInput {
+			t.Fatalf("arguments %s outcome = %+v, want refused/invalid_input", raw, outcome)
+		}
+	}
+}
+
+func TestToolHandlersRejectMissingRequiredFields(t *testing.T) {
+	h := newHarness(t)
+	res, _ := h.server.listProgramsTool(context.Background(),
+		testRequest(json.RawMessage(`{}`)))
+	outcome := decodeOutcome(t, res)
+	if outcome.Status != StatusRefused || outcome.Reason != ReasonInvalidInput {
+		t.Fatalf("missing platform outcome = %+v", outcome)
+	}
+	res, _ = h.server.fetchROETool(context.Background(),
+		testRequest(json.RawMessage(`{"platform":"h1"}`)))
+	outcome = decodeOutcome(t, res)
+	if outcome.Status != StatusRefused || outcome.Reason != ReasonInvalidInput {
+		t.Fatalf("missing handle outcome = %+v", outcome)
+	}
+}
+
+func TestListProgramsZeroLimitUsesDefault(t *testing.T) {
+	h := newHarness(t)
+	res, _ := h.server.listPrograms(context.Background(), "h1",
+		listProgramsInput{Limit: 0})
+	if res.IsError {
+		t.Fatalf("limit 0 must use the default: %s", res.Content)
+	}
+	var out listProgramsOutput
+	decodeStructured(t, res, &out)
+	if out.Count != 3 {
+		t.Fatalf("count = %d, want 3", out.Count)
+	}
+}
+
+func TestPlatformHealthErrorIsolatedPerPlatform(t *testing.T) {
+	h := newHarness(t)
+	h.fake.healthErr = errFakeTransport
+	res, err := h.server.listPlatforms(context.Background(), testRequest(nil))
+	if err != nil {
+		t.Fatalf("listPlatforms: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("health error must not hide the platform row: %s", res.Content)
+	}
+	var out listPlatformsOutput
+	decodeStructured(t, res, &out)
+	if len(out.Platforms) != 1 {
+		t.Fatalf("platforms = %d, want 1", len(out.Platforms))
+	}
+	status := out.Platforms[0]
+	if status.Reachable == nil || *status.Reachable {
+		t.Fatalf("health error must record unreachable: %+v", status)
+	}
+	if status.Detail == "" {
+		t.Fatalf("health error detail missing: %+v", status)
 	}
 }

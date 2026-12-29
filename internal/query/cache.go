@@ -26,20 +26,17 @@ type Cache struct {
 	// Now is the clock seam (tests inject a fixed clock).
 	Now func() time.Time
 
-	mu           sync.Mutex
-	programLocks map[string]*sync.Mutex
-	roeLocks     map[string]*sync.Mutex
+	programLocks [64]sync.Mutex
+	roeLocks     [64]sync.Mutex
 }
 
 // NewCache builds the cache over an already-open shared database with
 // the configured TTL.
 func NewCache(db *store.SharedDB, ttlHours int) *Cache {
 	return &Cache{
-		db:           db,
-		ttl:          time.Duration(ttlHours) * time.Hour,
-		Now:          time.Now,
-		programLocks: map[string]*sync.Mutex{},
-		roeLocks:     map[string]*sync.Mutex{},
+		db:  db,
+		ttl: time.Duration(ttlHours) * time.Hour,
+		Now: time.Now,
 	}
 }
 
@@ -65,17 +62,14 @@ func jsonMarshal(v any) (string, error) {
 	return string(data), nil
 }
 
-// lockFor returns the keyed mutex for one map, creating it under the
-// registry lock.
-func (c *Cache) lockFor(locks map[string]*sync.Mutex, key string) *sync.Mutex {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	lock, ok := locks[key]
-	if !ok {
-		lock = &sync.Mutex{}
-		locks[key] = lock
+// lockFor returns the striped mutex for one key.
+func lockFor(locks *[64]sync.Mutex, key string) *sync.Mutex {
+	var hash uint32 = 2166136261
+	for i := 0; i < len(key); i++ {
+		hash ^= uint32(key[i])
+		hash *= 16777619
 	}
-	return lock
+	return &locks[hash%uint32(len(locks))]
 }
 
 // Programs returns the platform's cached program batch, fetching and
@@ -86,11 +80,11 @@ func (c *Cache) lockFor(locks map[string]*sync.Mutex, key string) *sync.Mutex {
 func (c *Cache) Programs(ctx context.Context, platform platforms.Platform) (
 	ProgramsResult, error,
 ) {
-	lock := c.lockFor(c.programLocks, platform.Name())
+	lock := lockFor(&c.programLocks, platform.Name())
 	lock.Lock()
 	defer lock.Unlock()
 
-	fetchedAt, err := c.db.OldestProgramFetch(ctx, platform.Name())
+	fetchedAt, err := c.db.ProgramBatchFetch(ctx, platform.Name())
 	if err != nil {
 		return ProgramsResult{}, fmt.Errorf("%w: reading freshness: %w", ErrStorage, err)
 	}
@@ -122,7 +116,6 @@ func (c *Cache) Programs(ctx context.Context, platform platforms.Platform) (
 			Currency:           program.Currency,
 			StartedAcceptingAt: program.StartedAcceptingAt,
 			ExtraJSON:          extra,
-			FetchedAt:          fetchedAt,
 		})
 	}
 	if err := c.db.ReplacePrograms(ctx, platform.Name(), rows, fetchedAt); err != nil {
@@ -137,7 +130,7 @@ func (c *Cache) ROE(ctx context.Context, platform platforms.Platform, handle str
 	ROEResult, error,
 ) {
 	key := platform.Name() + "/" + handle
-	lock := c.lockFor(c.roeLocks, key)
+	lock := lockFor(&c.roeLocks, key)
 	lock.Lock()
 	defer lock.Unlock()
 
@@ -177,7 +170,8 @@ func (c *Cache) fresh(fetchedAt string) bool {
 	if err != nil {
 		return false
 	}
-	return c.Now().Sub(parsed) < c.ttl
+	age := c.Now().Sub(parsed)
+	return age >= 0 && age < c.ttl
 }
 
 // storeROE serializes the document into the store's row shape.

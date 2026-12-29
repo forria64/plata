@@ -3,6 +3,7 @@ package pacing
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -26,6 +27,38 @@ func TestThrottleFloorsBurstAtOne(t *testing.T) {
 		if elapsed := time.Since(start); elapsed != 500*time.Millisecond {
 			t.Fatalf("second Wait elapsed = %v, want 500ms", elapsed)
 		}
+	})
+}
+
+func TestThrottleGuardsInvalidRates(t *testing.T) {
+	for _, rate := range []float64{0, -5, math.Inf(1), math.Inf(-1), math.NaN()} {
+		synctest.Test(t, func(t *testing.T) {
+			throttle := NewThrottle(rate, 1)
+			ctx := context.Background()
+			start := time.Now()
+			if err := throttle.Wait(ctx); err != nil {
+				t.Fatalf("first Wait: %v", err)
+			}
+			if err := throttle.Wait(ctx); err != nil {
+				t.Fatalf("second Wait: %v", err)
+			}
+			if elapsed := time.Since(start); elapsed != time.Second {
+				t.Fatalf("rate %v elapsed = %v, want guarded 1s", rate, elapsed)
+			}
+		})
+	}
+}
+
+func TestThrottleWaitRequiresSemaphore(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		throttle := NewThrottle(1, 1)
+		throttle.sem <- struct{}{}
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		if err := throttle.Wait(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Wait error = %v, want context.DeadlineExceeded while semaphore held", err)
+		}
+		<-throttle.sem
 	})
 }
 

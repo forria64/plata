@@ -11,34 +11,36 @@ parameter; unknown names refuse with `unknown_platform`.
 - `list_platforms` - check every configured platform live: credentials
   verified, reachability probed. Disabled platforms are listed
   unprobed. First call of any session.
-- `list_programs` - one platform's public programs from the 24h cache;
-  stale caches refetch on the call. Filters are platform-agnostic:
+- `list_programs` - one platform's public programs from the
+  configured cache (default 24h); stale caches refetch on the call.
+  Filters are platform-agnostic:
   `platform`, `query` (substring on handle/name), `submission_state`
-  (exact), `offers_bounties` (bool), `started_after`/`started_before`
-  (ISO bounds; undated programs excluded when set), `sort` (`age`,
+  (exact case-insensitive), `offers_bounties` (bool), `started_after`/`started_before`
+  (ISO bounds; undated programs excluded when set, date-only upper bound includes the day), `sort` (`age`,
   `handle`, `name`), `limit`. The JSON `count` is the untruncated
   match total; `cached` and `fetched_at` report cache provenance.
 - `fetch_roe` - one program's Rules of Engagement (ROE) from one
   platform: program meta, the structured scope table, and the policy
-  text where the platform exposes one. Cached as one document for 24h.
+  text where the platform exposes one. Cached as one document under
+  `cache.ttl_hours` (default 24h).
   A handle the platform does not know refuses with `unknown_program`.
 
 ## The cache model
 
 Program lists and ROE documents fetch lazily: a call serves the cached
-copy when it is younger than 24 hours, otherwise it refetches from the
-platform API and stores. `cached` and `fetched_at` ride on every
-response, so freshness judgment needs no extra call. There is no sync
-tool and no force flag; a document older than a day is refreshed by the
-next call. A failed refresh surfaces the error and leaves the cached
-data untouched.
+copy while it is younger than `cache.ttl_hours` (default 24 hours),
+otherwise it refetches from the platform API and stores. `cached` and
+`fetched_at` ride on every response, so freshness judgment needs no
+extra call. There is no sync tool and no force flag; a document older
+than the configured TTL is refreshed by the next call. A failed
+refresh surfaces the error and leaves the cached data untouched.
 
 ## Judging a program
 
 `fetch_roe` is the whole verdict input: bounty-eligible and
 submission-eligible scope assets, max severity per asset, and the
 policy text. Judge programs on bounty-eligible assets and scope
-instructions; a stale document is 24h old at most.
+instructions; a stale document is at most the configured TTL old.
 
 ## Refusals and failures
 

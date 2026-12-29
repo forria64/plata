@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 
@@ -34,20 +35,19 @@ func New(dataDir string) (*Store, error) {
 // needs: immediate transactions, WAL journaling, a busy timeout so a
 // concurrent reader never fails on a writer, and normalized sync.
 func dsn(path string) string {
-	return "file:" + path +
+	return "file:" + (&url.URL{Path: path}).EscapedPath() +
 		"?_txlock=immediate&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)" +
 		"&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
 }
-
-// Dir returns the store's root data directory.
-func (s *Store) Dir() string { return s.dataDir }
 
 // OpenShared opens the shared database (platforms, programs, ROE
 // cache), running its migrations first. Callers own Close.
 func (s *Store) OpenShared(ctx context.Context) (*SharedDB, error) {
 	path := filepath.Join(s.dataDir, "plata.db")
 	db, err := openMigrated(ctx, path, sharedSchemaSQL, sharedSchemaVersion,
-		schemaUpgrade{version: 2, apply: dropLegacyROEColumns})
+		schemaUpgrade{version: 2, apply: dropLegacyROEColumns},
+		schemaUpgrade{version: 3, apply: backfillProgramBatches},
+		schemaUpgrade{version: 4, apply: rebuildTablesWithForeignKeys})
 	if err != nil {
 		return nil, err
 	}

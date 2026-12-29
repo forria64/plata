@@ -1,5 +1,5 @@
 # plata quality gate: the machine is the pipeline, the gate takes
-# seconds. `make check` before every merge.
+# seconds. `make check-full` before every merge.
 
 GO ?= go
 export GOTOOLCHAIN ?= local

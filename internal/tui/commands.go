@@ -9,17 +9,13 @@ import (
 	"github.com/forria/plata/internal/query"
 )
 
-const readTimeout = 30 * time.Second
-
 func runRead[T any](
 	ctx context.Context,
 	read func(context.Context) (T, error),
 	wrap func(T, error) tea.Msg,
 ) tea.Cmd {
 	return func() tea.Msg {
-		readCtx, cancel := context.WithTimeout(ctx, readTimeout)
-		defer cancel()
-		value, err := read(readCtx)
+		value, err := read(ctx)
 		return wrap(value, err)
 	}
 }

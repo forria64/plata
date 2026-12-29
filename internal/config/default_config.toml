@@ -72,5 +72,5 @@ page_size = 100
 max_pages = 200
 
 # Minimum interval between structured-scope requests; the endpoint is
-# rate limited to 50 per minute.
+# rate limited to 50 per minute, so values below 1.2 seconds fail startup.
 scope_pace_seconds = 1.5

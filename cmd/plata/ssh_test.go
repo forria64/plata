@@ -177,3 +177,26 @@ func TestRunDispatchesHelpAndRejectsBadArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadSecretsForConfigOptionalWhenDisabled(t *testing.T) {
+	disabled := &config.Config{H1: config.H1Config{Enabled: false}}
+	missing := filepath.Join(t.TempDir(), "secrets.toml")
+	secrets, err := loadSecretsForConfig(disabled, missing)
+	if err != nil {
+		t.Fatalf("disabled platform must allow missing secrets: %v", err)
+	}
+	if secrets.H1.Identifier != "" || secrets.H1.Token != "" {
+		t.Fatalf("missing secrets must load empty: %+v", secrets.H1)
+	}
+	if err := os.WriteFile(missing, []byte("[h1]\nidentifier = \"u\"\ntoken = \"t\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadSecretsForConfig(disabled, missing); err == nil {
+		t.Fatal("loose existing secrets file must still fail validation")
+	}
+
+	enabled := &config.Config{H1: config.H1Config{Enabled: true}}
+	if _, err := loadSecretsForConfig(enabled, filepath.Join(t.TempDir(), "missing.toml")); err == nil {
+		t.Fatal("enabled platform must require secrets")
+	}
+}

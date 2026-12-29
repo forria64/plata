@@ -15,7 +15,8 @@ func formatDisplayTime(value time.Time) string {
 	return value.Local().Format(displayTimeLayout)
 }
 
-// parseStoredTimestamp accepts the UTC RFC3339 variants written by the store.
+// parseStoredTimestamp parses RFC3339 timestamps, including offsets
+// returned by platforms and stores.
 func parseStoredTimestamp(text string) (time.Time, bool) {
 	parsed, err := time.Parse(time.RFC3339Nano, text)
 	if err != nil {

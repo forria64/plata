@@ -13,5 +13,6 @@ of HackerOne and the respective programs. The server consumes only
 publicly documented, key-authorized endpoints and redistributes none
 of it.
 
-Engagement log content and cached program data are user-owned local
-records; the license above covers the code, not your data.
+Cached program data, ROE documents, and local configuration are
+user-owned local records; the license above covers the code, not your
+data.

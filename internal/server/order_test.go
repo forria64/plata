@@ -17,7 +17,7 @@ import (
 // the bytes clients read.
 func TestProgramRowOrderPinsHandleFirstExtraLast(t *testing.T) {
 	h := newHarness(t)
-	res, err := h.server.listPrograms(context.Background(), h.fake,
+	res, err := h.server.listPrograms(context.Background(), "h1",
 		listProgramsInput{Limit: 1, Sort: "handle"})
 	if err != nil {
 		t.Fatalf("listPrograms: %v", err)
@@ -40,7 +40,23 @@ func TestProgramRowOrderPinsHandleFirstExtraLast(t *testing.T) {
 func TestToolOutputOrderPinsCuratedShapes(t *testing.T) {
 	h := newHarness(t)
 
-	res, err := h.server.listPrograms(context.Background(), h.fake,
+	res, err := h.server.listPlatforms(context.Background(), testRequest(nil))
+	if err != nil {
+		t.Fatalf("listPlatforms: %v", err)
+	}
+	structured := structuredBytes(t, res)
+	assertWireKeyOrder(t, structured, []string{"checked_at", "platforms"})
+	var shape struct {
+		Platforms []json.RawMessage `json:"platforms"`
+	}
+	if err := json.Unmarshal(structured, &shape); err != nil || len(shape.Platforms) != 1 {
+		t.Fatalf("decode platforms: %v (%s)", err, structured)
+	}
+	assertWireKeyOrder(t, shape.Platforms[0], []string{
+		"name", "display_name", "enabled", "reachable", "authenticated", "detail",
+	})
+
+	res, err = h.server.listPrograms(context.Background(), "h1",
 		listProgramsInput{})
 	if err != nil {
 		t.Fatalf("listPrograms: %v", err)
@@ -48,24 +64,19 @@ func TestToolOutputOrderPinsCuratedShapes(t *testing.T) {
 	assertWireKeyOrder(t, structuredBytes(t, res),
 		[]string{"platform", "fetched_at", "cached", "count", "programs"})
 
-	res, err = h.server.appendLog(context.Background(),
-		testRequest(typedJSON(appendLogInput{
-			Platform: "h1", Program: "alpha", Phase: "recon",
-			Target: "t", Action: "a", Observed: "o", Scope: "in-scope",
-		})))
+	res, err = h.server.fetchROE(context.Background(), "h1",
+		fetchROEInput{Platform: "h1", Handle: "alpha"})
 	if err != nil {
-		t.Fatalf("appendLog: %v", err)
+		t.Fatalf("fetchROE: %v", err)
 	}
 	assertWireKeyOrder(t, structuredBytes(t, res),
-		[]string{"platform", "program", "id", "ts"})
+		[]string{"platform", "handle", "fetched_at", "cached", "meta",
+			"policy", "scope"})
 
-	res, err = h.server.readLogs(context.Background(),
-		testRequest(typedJSON(readLogsInput{Platform: "h1", Program: "alpha"})))
-	if err != nil {
-		t.Fatalf("readLogs: %v", err)
-	}
-	assertWireKeyOrder(t, structuredBytes(t, res),
-		[]string{"platform", "program", "count", "entries", "next_cursor"})
+	refusal, _ := h.server.fetchROE(context.Background(), "nope",
+		fetchROEInput{Platform: "nope", Handle: "alpha"})
+	assertWireKeyOrder(t, structuredBytes(t, refusal),
+		[]string{"status", "reason", "message", "platform", "handle"})
 }
 
 func structuredBytes(t *testing.T, res *mcp.CallToolResult) []byte {
@@ -89,10 +100,8 @@ func extractFirstProgramRow(t *testing.T, res *mcp.CallToolResult) []byte {
 	return shape.Programs[0]
 }
 
-// assertWireKeyOrder checks the raw JSON's keys appear in the wanted
-// order: the wanted keys must each be present, in sequence, with no
-// wanted key skipped. Keys outside the wanted list are ignored, so the
-// assertion survives additive shape changes.
+// assertWireKeyOrder checks that the raw JSON's keys match the wanted
+// order exactly: no extra, missing, or reordered keys.
 func assertWireKeyOrder(t *testing.T, raw []byte, want []string) {
 	t.Helper()
 	decoder := json.NewDecoder(strings.NewReader(string(raw)))
@@ -103,24 +112,28 @@ func assertWireKeyOrder(t *testing.T, raw []byte, want []string) {
 	if delim, ok := token.(json.Delim); !ok || delim != '{' {
 		t.Fatalf("wire JSON is not an object: %s", raw)
 	}
-	position := 0
+	var keys []string
 	for decoder.More() {
 		keyToken, err := decoder.Token()
 		if err != nil {
 			t.Fatalf("decode key: %v", err)
 		}
-		key := keyToken.(string)
-		// Skip the value so the next token is a key.
+		key, ok := keyToken.(string)
+		if !ok {
+			t.Fatalf("wire key is not a string: %s", raw)
+		}
+		keys = append(keys, key)
 		var value json.RawMessage
 		if err := decoder.Decode(&value); err != nil {
 			t.Fatalf("decode value: %v", err)
 		}
-		if position < len(want) && key == want[position] {
-			position++
-		}
 	}
-	if position != len(want) {
-		t.Fatalf("wire key order wrong: got %d of %d wanted keys in order; "+
-			"wire: %s", position, len(want), raw)
+	if len(keys) != len(want) {
+		t.Fatalf("wire keys = %v, want %v; wire: %s", keys, want, raw)
+	}
+	for i := range want {
+		if keys[i] != want[i] {
+			t.Fatalf("wire key order = %v, want %v; wire: %s", keys, want, raw)
+		}
 	}
 }

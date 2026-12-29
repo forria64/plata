@@ -1,0 +1,33 @@
+# Default plata TUI theme, a warm Gruvbox-based palette.
+#
+# This file is binary-owned. Every startup rewrites
+# config/themes/default.toml from the embedded copy. To customize it,
+# put overlay files under config/themes/default/*.toml; overlays decode
+# lexicographically on top and later files win. Omit keys to keep the
+# value from the base theme. Unknown keys fail startup.
+#
+# Define another theme by creating config/themes/<name>.toml with
+# schema_version = 1, name = "<name>", and a complete light and dark
+# palette, then set tui.theme_name = "<name>". Optional overlays live
+# under config/themes/<name>/*.toml and may omit keys to keep base values.
+
+schema_version = 1
+name = "default"
+
+[light]
+text = "#2f2424"
+muted = "#6b5456"
+accent = "#b84b00"
+link = { fg = "#b03060", underline = true }
+meta = "#ffa5a3"
+warning = "#8a5a00"
+error = "#b3261e"
+
+[dark]
+text = "#eccacc"
+muted = "#d4a8aa"
+accent = "#ff7001"
+link = { fg = "#ffa5a3", underline = true }
+meta = "#ffa5a3"
+warning = "#f0c040"
+error = "#ff5f5f"

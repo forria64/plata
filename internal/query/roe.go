@@ -1,0 +1,44 @@
+package query
+
+import (
+	"encoding/json"
+	"fmt"
+
+	"github.com/forria/plata/internal/store"
+)
+
+// ROEView is the fetch_roe payload shape: one cached ROE document with
+// its cache provenance. Scope is typed any for the same reason as
+// Program.Extra: raw JSON must not be inferred as a byte array.
+type ROEView struct {
+	Platform  string  `json:"platform"`
+	Handle    string  `json:"handle"`
+	FetchedAt string  `json:"fetched_at"`
+	Cached    bool    `json:"cached"`
+	Meta      Program `json:"meta"`
+	Policy    *string `json:"policy"`
+	Scope     any     `json:"scope"`
+}
+
+// ROEFromRow decodes one cached ROE row into the wire view.
+func ROEFromRow(row store.ROERow, cached bool) (ROEView, error) {
+	meta := Program{}
+	if err := json.Unmarshal([]byte(row.MetaJSON), &meta); err != nil {
+		return ROEView{}, fmt.Errorf("decoding cached meta: %w", err)
+	}
+	var scope any
+	if row.ScopeJSON != "" {
+		if err := json.Unmarshal([]byte(row.ScopeJSON), &scope); err != nil {
+			return ROEView{}, fmt.Errorf("decoding cached scope: %w", err)
+		}
+	}
+	return ROEView{
+		Platform:  row.Platform,
+		Handle:    row.Handle,
+		FetchedAt: row.FetchedAt,
+		Cached:    cached,
+		Meta:      meta,
+		Policy:    row.PolicyJSON,
+		Scope:     scope,
+	}, nil
+}

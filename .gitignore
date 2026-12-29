@@ -13,3 +13,6 @@ vendor/
 .idea/
 .vscode/
 *.swp
+
+# Local agent state
+.crush/

@@ -6,8 +6,8 @@
 // place concrete platforms are named.
 //
 // The platform types are pure API results. Caching, staleness, and
-// persistence live in the core (internal/server), so a platform file
-// never touches the store.
+// persistence live in the shared read layer (internal/query), so a
+// platform file never touches the store.
 package platforms
 
 import (
@@ -46,7 +46,7 @@ func (e *AuthError) Error() string {
 }
 
 // ValidateHandle reports whether the handle is safe as a URL path
-// segment and a database path component.
+// segment.
 func ValidateHandle(handle string) bool {
 	return handlePattern.MatchString(handle)
 }
@@ -75,25 +75,15 @@ type ScopeAsset struct {
 	Instruction        *string `json:"instruction"`
 }
 
-// Report is one disclosed-report digest entry in an ROE document.
-type Report struct {
-	Title       *string  `json:"title"`
-	Severity    *string  `json:"severity"`
-	Awarded     *float64 `json:"awarded"`
-	DisclosedAt *string  `json:"disclosed_at"`
-	URL         string   `json:"url"`
-}
-
-// ROE is one program's Rules of Engagement (ROE) document: program meta, the
-// scope table, the disclosed-report digest, and the policy text where
-// the platform exposes one. Cached as a unit under one TTL.
+// ROE is one program's Rules of Engagement (ROE) document: program meta,
+// the scope table, and the policy text where the platform exposes one.
+// Cached as a unit under one TTL.
 type ROE struct {
-	Platform   string       `json:"platform"`
-	Handle     string       `json:"handle"`
-	Meta       Program      `json:"meta"`
-	Scope      []ScopeAsset `json:"scope"`
-	Hacktivity []Report     `json:"hacktivity"`
-	Policy     *string      `json:"policy"`
+	Platform string       `json:"platform"`
+	Handle   string       `json:"handle"`
+	Meta     Program      `json:"meta"`
+	Scope    []ScopeAsset `json:"scope"`
+	Policy   *string      `json:"policy"`
 }
 
 // Health is one live platform probe outcome. A probe that ran always
@@ -108,9 +98,11 @@ type Health struct {
 // Platform is the vendor-neutral API seam. Implementations are
 // pure API callers: no caching, no store access.
 type Platform interface {
-	// Name is the platform identifier used in tool names and the
-	// database.
+	// Name is the platform identifier used in config, the database,
+	// and tool arguments.
 	Name() string
+	// DisplayName is the human-facing platform label.
+	DisplayName() string
 	// Health verifies credentials and reachability live.
 	Health(ctx context.Context) (Health, error)
 	// Programs returns every public program on the platform.

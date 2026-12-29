@@ -11,11 +11,11 @@ import (
 // map. This is the only file that names concrete platforms. A platform
 // enabled in config without complete credentials fails startup loudly;
 // a disabled platform still registers (it stays visible to
-// list_platforms, unprobed) but contributes no tools.
+// list_platforms, unprobed) but is refused by reads.
 func wirePlatforms(
 	cfg *config.Config, secrets *config.Secrets,
 ) (*platforms.Registry, map[string]bool, error) {
-	if cfg.H1.Enabled && !secrets.Complete(secrets.H1) {
+	if cfg.H1.Enabled && !secrets.H1.Complete() {
 		return nil, nil, fmt.Errorf(
 			"platform h1 is enabled in config but the secrets file carries " +
 				"no complete [h1] identifier/token pair")

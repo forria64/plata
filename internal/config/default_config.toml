@@ -11,6 +11,37 @@
 # Platform credentials never live in this tree: they go into
 # ~/.config/plata/secrets.toml, one section per platform, chmod 600.
 
+[mcp]
+
+# Serve the MCP stdio transport when plata starts with no subcommand.
+enabled = true
+
+[tui]
+
+# Serve the terminal browser over loopback SSH when plata starts with
+# no subcommand. An explicit `plata tui` runs regardless.
+enabled = true
+
+# auto | light | dark; auto asks the terminal for its background color and
+# falls back to light.
+theme = "auto"
+
+# Theme file selected from <config dir>/themes/<theme_name>.toml; the
+# base file must declare name = "<theme_name>". Operator overlays live
+# under <config dir>/themes/<theme_name>/*.toml and decode
+# lexicographically on top.
+theme_name = "default"
+
+# Loopback SSH listener for the TUI; auth is absent, so non-loopback
+# hosts are refused at config validation. Any local user or process can
+# read program data through the listener; set ssh_enabled = false to
+# turn it off.
+ssh_enabled = true
+ssh_listen = "127.0.0.1:23235"
+
+# Absolute path to the SSH host key; empty uses <data dir>/ssh_host_ed25519.
+ssh_host_key_path = ""
+
 [cache]
 
 # How long a cached program list or ROE document is served before the
@@ -25,9 +56,9 @@ default_limit = 50
 
 [h1]
 
-# The platform participates in list_platforms and tool registration.
-# Set false to keep it listed (unprobed, detail "disabled") without
-# registering its tools.
+# The platform participates in list_platforms and live reads.
+# Set false to keep it listed (unprobed, detail "disabled") while reads
+# refuse with invalid_input.
 enabled = true
 
 # Per-request HTTP timeout.
@@ -41,16 +72,5 @@ page_size = 100
 max_pages = 200
 
 # Minimum interval between structured-scope requests; the endpoint is
-# rate limited to 50 per minute.
+# rate limited to 50 per minute, so values below 1.2 seconds fail startup.
 scope_pace_seconds = 1.5
-
-# Disclosed-report digest cap inside an ROE document.
-hacktivity_digest_limit = 25
-
-[log]
-
-# read_logs default page size.
-default_page_size = 25
-
-# read_logs ceiling.
-max_page_size = 200

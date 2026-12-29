@@ -1,8 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 
@@ -25,7 +28,6 @@ const (
 	ReasonUnknownPlatform   = "unknown_platform"
 	ReasonUnknownProgram    = "unknown_program"
 	ReasonInvalidVocabulary = "invalid_vocabulary"
-	ReasonConfirmRequired   = "confirm_required"
 	ReasonAuthFailed        = "auth_failed"
 	ReasonTransport         = "transport"
 	ReasonStorage           = "storage"
@@ -55,16 +57,16 @@ func (s *Server) failedResult(err error, platform, handle string) *mcp.CallToolR
 	return s.outcomeResult(StatusFailed, ReasonTransport, platform, handle, err.Error())
 }
 
-// failedStorage marks a persistence failure distinctly: the tool tried,
-// and the local store is the layer that broke.
-func (s *Server) failedStorage(err error, platform, handle string) *mcp.CallToolResult {
-	return s.outcomeResult(StatusFailed, ReasonStorage, platform, handle, err.Error())
-}
-
 // failedAuth marks a credentials failure distinctly: the secrets file
 // needs attention before the next call can succeed.
 func (s *Server) failedAuth(err error, platform, handle string) *mcp.CallToolResult {
 	return s.outcomeResult(StatusFailed, ReasonAuthFailed, platform, handle, err.Error())
+}
+
+// failedStorage marks a persistence failure distinctly: the tool tried,
+// and the local store is the layer that broke.
+func (s *Server) failedStorage(err error, platform, handle string) *mcp.CallToolResult {
+	return s.outcomeResult(StatusFailed, ReasonStorage, platform, handle, err.Error())
 }
 
 // outcomeResult packs the shape into the wire result and logs the
@@ -110,9 +112,16 @@ func (s *Server) decodeInput(req *mcp.CallToolRequest, input any) *mcp.CallToolR
 	if req.Params.Arguments == nil {
 		return nil
 	}
-	if err := json.Unmarshal(req.Params.Arguments, input); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(req.Params.Arguments))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(input); err != nil {
 		return s.refusedResult(ReasonInvalidInput, "", "",
 			fmt.Sprintf("invalid arguments: %v", err))
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return s.refusedResult(ReasonInvalidInput, "", "",
+			"invalid arguments: expected one JSON object")
 	}
 	return nil
 }

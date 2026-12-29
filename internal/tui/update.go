@@ -8,7 +8,7 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/forria/plata/internal/query"
+	"github.com/forria64/plata/internal/query"
 )
 
 // Update routes input, async replies, and spinner ticks through the model.

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/forria/plata/internal/platforms"
+	"github.com/forria64/plata/internal/platforms"
 )
 
 // fakePlatform is the scripted Platform the server tests run against:

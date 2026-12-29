@@ -7,7 +7,7 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/forria/plata/internal/query"
+	"github.com/forria64/plata/internal/query"
 )
 
 // Service is the read-only data port consumed by the TUI model. It is

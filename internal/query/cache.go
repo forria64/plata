@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/forria/plata/internal/platforms"
-	"github.com/forria/plata/internal/store"
+	"github.com/forria64/plata/internal/platforms"
+	"github.com/forria64/plata/internal/store"
 )
 
 // Cache is the lazy TTL layer over the store and the Platform

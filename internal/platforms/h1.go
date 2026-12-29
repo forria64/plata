@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/forria/plata/internal/config"
-	"github.com/forria/plata/internal/pacing"
+	"github.com/forria64/plata/internal/config"
+	"github.com/forria64/plata/internal/pacing"
 )
 
 // baseURL is the HackerOne Hacker API root.
@@ -22,7 +22,7 @@ const baseURL = "https://api.hackerone.com"
 const maxBodyBytes = 32 << 20
 
 // userAgent identifies the server to the API.
-const userAgent = "github.com/forria/plata"
+const userAgent = "github.com/forria64/plata"
 
 // Hard API ceilings: 600 general reads and 50 structured-scope reads
 // per minute.

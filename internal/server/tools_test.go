@@ -9,7 +9,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/forria/plata/internal/platforms"
+	"github.com/forria64/plata/internal/platforms"
 )
 
 //go:embed ops.json

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/forria/plata/internal/config"
+	"github.com/forria64/plata/internal/config"
 )
 
 func TestLoadOrCreateHostKeyCreatesOwnerOnlyKeyAndReloads(t *testing.T) {

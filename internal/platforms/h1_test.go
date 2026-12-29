@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/forria/plata/internal/config"
+	"github.com/forria64/plata/internal/config"
 )
 
 // h1TestConfig is a fast default: tight pagination to exercise page

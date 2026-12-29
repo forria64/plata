@@ -8,8 +8,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/forria/plata/internal/platforms"
-	"github.com/forria/plata/internal/query"
+	"github.com/forria64/plata/internal/platforms"
+	"github.com/forria64/plata/internal/query"
 )
 
 // Server owns the tool handlers. It consumes the shared read service

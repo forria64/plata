@@ -71,7 +71,6 @@ func run() error {
 	serverInstance := &server.Server{
 		Registry: registry,
 		Enabled:  enabled,
-		Store:    st,
 		Cache:    server.NewCache(st, cfg.Cache.TTLHours),
 		Config:   cfg,
 		Logger:   logger,
@@ -85,4 +84,4 @@ func run() error {
 }
 
 // version is the reported server version.
-const version = "1.0.0"
+const version = "2.0.0"

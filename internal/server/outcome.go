@@ -25,7 +25,6 @@ const (
 	ReasonUnknownPlatform   = "unknown_platform"
 	ReasonUnknownProgram    = "unknown_program"
 	ReasonInvalidVocabulary = "invalid_vocabulary"
-	ReasonConfirmRequired   = "confirm_required"
 	ReasonAuthFailed        = "auth_failed"
 	ReasonTransport         = "transport"
 	ReasonStorage           = "storage"

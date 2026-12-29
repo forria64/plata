@@ -16,10 +16,7 @@ func mustRaw(text string) json.RawMessage {
 }
 
 // inputSchemas are the per-tool input schemas, keyed by tool name.
-// Properties mirror the input structs' json and jsonschema tags;
-// clear_logs deliberately leaves confirm optional so an omitted field
-// reaches the handler's confirm_required refusal instead of dying in
-// schema validation.
+// Properties mirror the input structs' json and jsonschema tags.
 var inputSchemas = map[string]json.RawMessage{
 	"list_platforms": mustRaw(`{"type":"object"}`),
 
@@ -45,46 +42,6 @@ var inputSchemas = map[string]json.RawMessage{
 			"handle": {"type": "string", "description": "the program handle"}
 		},
 		"required": ["platform", "handle"]
-	}`),
-
-	"append_log": mustRaw(`{
-		"type": "object",
-		"properties": {
-			"platform": {"type": "string", "description": "the platform name"},
-			"program": {"type": "string", "description": "the program handle"},
-			"phase": {"type": "string", "enum": ["due-diligence", "recon", "capture", "test", "verification", "submission"]},
-			"target": {"type": "string", "description": "the exact asset touched"},
-			"refs": {"type": "string", "description": "semicolon-separated references, default none"},
-			"action": {"type": "string", "description": "what was done, one sentence"},
-			"observed": {"type": "string", "description": "what happened, facts only"},
-			"scope": {"type": "string", "enum": ["in-scope", "out-of-scope", "passive"]}
-		},
-		"required": ["platform", "program", "phase", "target", "action", "observed", "scope"]
-	}`),
-
-	"read_logs": mustRaw(`{
-		"type": "object",
-		"properties": {
-			"platform": {"type": "string", "description": "the platform name"},
-			"program": {"type": "string", "description": "the program handle"},
-			"phase": {"type": "string", "description": "optional exact phase filter"},
-			"scope": {"type": "string", "description": "optional exact scope filter"},
-			"query": {"type": "string", "description": "optional substring filter"},
-			"order": {"type": "string", "enum": ["recent", "chrono"]},
-			"cursor": {"type": "integer", "description": "last seen entry id for pagination"},
-			"limit": {"type": "integer", "minimum": 1}
-		},
-		"required": ["platform", "program"]
-	}`),
-
-	"clear_logs": mustRaw(`{
-		"type": "object",
-		"properties": {
-			"platform": {"type": "string", "description": "the platform name"},
-			"program": {"type": "string", "description": "optional program handle; omit to clear the whole platform's logs"},
-			"confirm": {"type": "boolean", "description": "must be true; clear_logs is destructive"}
-		},
-		"required": ["platform"]
 	}`),
 }
 
@@ -165,47 +122,5 @@ var outputSchemas = map[string]json.RawMessage{
 				"required": ["handle", "platform", "offers_bounties"]
 			}
 		}
-	}`),
-
-	"append_log": mustRaw(`{
-		"type": "object",
-		"properties": {
-			"platform": {"type": "string"},
-			"program": {"type": "string"},
-			"id": {"type": "integer"},
-			"ts": {"type": "string"}
-		},
-		"required": ["platform", "program", "id", "ts"]
-	}`),
-
-	"read_logs": mustRaw(`{
-		"type": "object",
-		"properties": {
-			"platform": {"type": "string"},
-			"program": {"type": "string"},
-			"count": {"type": "integer"},
-			"entries": {"type": "array", "items": {"type": "object", "properties": {
-				"id": {"type": "integer"},
-				"ts": {"type": "string"},
-				"phase": {"type": "string"},
-				"target": {"type": "string"},
-				"refs": {"type": "string"},
-				"action": {"type": "string"},
-				"observed": {"type": "string"},
-				"scope": {"type": "string"}
-			}}},
-			"next_cursor": {"type": ["integer", "null"]}
-		},
-		"required": ["platform", "program", "count", "entries", "next_cursor"]
-	}`),
-
-	"clear_logs": mustRaw(`{
-		"type": "object",
-		"properties": {
-			"platform": {"type": "string"},
-			"program": {"type": "string"},
-			"cleared": {"type": "integer"}
-		},
-		"required": ["platform", "cleared"]
 	}`),
 }

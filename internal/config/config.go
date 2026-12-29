@@ -54,19 +54,12 @@ type H1Config struct {
 	HacktivityDigestLimit int `toml:"hacktivity_digest_limit"`
 }
 
-// LogConfig bounds the engagement-log reads.
-type LogConfig struct {
-	DefaultPageSize int `toml:"default_page_size"`
-	MaxPageSize     int `toml:"max_page_size"`
-}
-
 // Config is the full configuration. Treat it as read-only after Load
 // returns; the server shares one instance for the process lifetime.
 type Config struct {
 	Cache CacheConfig `toml:"cache"`
 	List  ListConfig  `toml:"list"`
 	H1    H1Config    `toml:"h1"`
-	Log   LogConfig   `toml:"log"`
 }
 
 // LoadDefault decodes the embedded template alone; the server layer's
@@ -186,14 +179,6 @@ func (c *Config) Validate() error {
 	positiveInt("h1", "max_pages", c.H1.MaxPages)
 	positiveFloat("h1", "scope_pace_seconds", c.H1.ScopePaceSeconds)
 	positiveInt("h1", "hacktivity_digest_limit", c.H1.HacktivityDigestLimit)
-
-	positiveInt("log", "default_page_size", c.Log.DefaultPageSize)
-	positiveInt("log", "max_page_size", c.Log.MaxPageSize)
-	if c.Log.DefaultPageSize > c.Log.MaxPageSize {
-		errs = append(errs, fmt.Errorf(
-			"log.default_page_size %d exceeds log.max_page_size %d",
-			c.Log.DefaultPageSize, c.Log.MaxPageSize))
-	}
 
 	if len(errs) > 0 {
 		return errors.Join(errs...)

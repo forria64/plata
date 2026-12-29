@@ -1,4 +1,4 @@
-package server
+package query
 
 import (
 	"encoding/json"
@@ -10,12 +10,24 @@ import (
 	"github.com/forria/plata/internal/store"
 )
 
-// programJSON is the wire shape of one cached program row: the common
-// fields plus the platform-specific payload as raw JSON. Extra is typed
-// any on purpose: the SDK's schema inference maps json.RawMessage to a
-// byte array, which rejects the object and array payloads real
+// Sort vocabulary values.
+const (
+	SortAge    = "age"
+	SortHandle = "handle"
+	SortName   = "name"
+)
+
+// ValidSort reports whether the value is in the sort vocabulary.
+func ValidSort(value string) bool {
+	return slices.Contains([]string{SortAge, SortHandle, SortName}, value)
+}
+
+// Program is the wire shape of one cached program row: the common
+// fields plus the platform-specific payload as raw JSON. Extra is
+// typed any on purpose: the SDK's schema inference maps json.RawMessage
+// to a byte array, which rejects the object and array payloads real
 // platforms send.
-type programJSON struct {
+type Program struct {
 	Handle             string  `json:"handle"`
 	Name               *string `json:"name"`
 	Platform           string  `json:"platform"`
@@ -26,15 +38,15 @@ type programJSON struct {
 	Extra              any     `json:"extra,omitempty"`
 }
 
-// programToJSON converts a store row to the wire shape.
-func programToJSON(row store.ProgramRow) programJSON {
+// ProgramFromRow converts a store row to the wire shape.
+func ProgramFromRow(row store.ProgramRow) Program {
 	var extra any
 	if row.ExtraJSON != "" {
 		if err := json.Unmarshal([]byte(row.ExtraJSON), &extra); err != nil {
 			extra = row.ExtraJSON
 		}
 	}
-	return programJSON{
+	return Program{
 		Handle:             row.Handle,
 		Name:               row.Name,
 		Platform:           row.Platform,
@@ -46,8 +58,8 @@ func programToJSON(row store.ProgramRow) programJSON {
 	}
 }
 
-// programFilters carries the platform-agnostic list_programs filters.
-type programFilters struct {
+// ProgramFilters carries the platform-agnostic list_programs filters.
+type ProgramFilters struct {
 	Query           string
 	SubmissionState string
 	OffersBounties  *bool
@@ -57,10 +69,10 @@ type programFilters struct {
 	Limit           int
 }
 
-// filterPrograms applies the filters and sort, returning the filtered
+// FilterPrograms applies the filters and sort, returning the filtered
 // rows plus the untruncated match count. Undated programs are excluded
 // when date bounds are set; the age sort places them last.
-func filterPrograms(rows []store.ProgramRow, filters programFilters) (
+func FilterPrograms(rows []store.ProgramRow, filters ProgramFilters) (
 	[]store.ProgramRow, int, error,
 ) {
 	var after, before time.Time
@@ -155,11 +167,11 @@ func deref(value *string) string {
 // ascending, null names last.
 func sortPrograms(rows []store.ProgramRow, sort string) {
 	switch sort {
-	case "handle":
+	case SortHandle:
 		slices.SortFunc(rows, func(a, b store.ProgramRow) int {
 			return strings.Compare(strings.ToLower(a.Handle), strings.ToLower(b.Handle))
 		})
-	case "name":
+	case SortName:
 		slices.SortFunc(rows, func(a, b store.ProgramRow) int {
 			aName, bName := deref(a.Name), deref(b.Name)
 			switch {

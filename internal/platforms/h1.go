@@ -9,10 +9,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/forria/plata/internal/config"
+	"github.com/forria/plata/internal/pacing"
 )
 
 // baseURL is the HackerOne Hacker API root.
@@ -41,27 +41,24 @@ type H1Platform struct {
 	http    *http.Client
 	cfg     config.H1Config
 	creds   config.H1Secret
-	pause   func(context.Context, time.Duration) error
-	nowFn   func() time.Time
 	baseURL string
 
-	// scopeMu and lastScopeRequest serialize the structured-scope
-	// pacing: the endpoint allows 50 requests per minute.
-	scopeMu          sync.Mutex
-	lastScopeRequest time.Time
+	// scopePace paces the structured-scope endpoint: 50 requests per
+	// minute.
+	scopePace *pacing.Throttle
 }
 
 // NewH1 builds the HackerOne platform.
 func NewH1(cfg config.H1Config, creds config.H1Secret) *H1Platform {
+	pace := time.Duration(cfg.ScopePaceSeconds * float64(time.Second))
 	return &H1Platform{
 		http: &http.Client{
 			Timeout: time.Duration(cfg.RequestTimeoutSeconds * float64(time.Second)),
 		},
-		cfg:     cfg,
-		creds:   creds,
-		pause:   sleepContext,
-		nowFn:   time.Now,
-		baseURL: baseURL,
+		cfg:       cfg,
+		creds:     creds,
+		baseURL:   baseURL,
+		scopePace: pacing.NewThrottle(1/pace.Seconds(), 1, 0),
 	}
 }
 
@@ -191,21 +188,9 @@ func (h *H1Platform) scopes(ctx context.Context, handle string) ([]ScopeAsset, e
 		h.cfg.MaxPages, ErrPaginationExhausted)
 }
 
-// paceScopes sleeps the configured floor since the last scope request.
-// The pause seam makes the pacing observable in tests.
+// paceScopes waits for the configured floor between scope requests.
 func (h *H1Platform) paceScopes(ctx context.Context) error {
-	h.scopeMu.Lock()
-	defer h.scopeMu.Unlock()
-	pace := time.Duration(h.cfg.ScopePaceSeconds * float64(time.Second))
-	if !h.lastScopeRequest.IsZero() {
-		if elapsed := h.nowFn().Sub(h.lastScopeRequest); elapsed < pace {
-			if err := h.pause(ctx, pace-elapsed); err != nil {
-				return err
-			}
-		}
-	}
-	h.lastScopeRequest = h.nowFn()
-	return nil
+	return h.scopePace.Wait(ctx)
 }
 
 // hacktivity fetches one page of disclosed reports with the exact team
@@ -506,19 +491,4 @@ func decodeJSON(body []byte, out any) error {
 		return fmt.Errorf("decoding: %w", err)
 	}
 	return nil
-}
-
-// sleepContext pauses for d unless the context ends first.
-func sleepContext(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return nil
-	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
 }

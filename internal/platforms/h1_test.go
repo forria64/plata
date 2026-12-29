@@ -28,42 +28,21 @@ func h1TestConfig(pageSize int) config.H1Config {
 	}
 }
 
-// recordingPause captures the pacing intervals the client requested.
-type recordingPause struct {
-	mu        sync.Mutex
-	intervals []time.Duration
-}
-
-func (r *recordingPause) pause(_ context.Context, d time.Duration) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.intervals = append(r.intervals, d)
-	return nil
-}
-
-func (r *recordingPause) requested() []time.Duration {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]time.Duration(nil), r.intervals...)
-}
-
 // newTestH1 wires the client at an httptest server. The handler runs
 // through a fresh requestLog the function returns, so callers that need
 // request history must wrap their handler with the returned log's wrap
 // method before passing it in; use newTestH1Wrapped for that.
 func newTestH1(t *testing.T, cfg config.H1Config, handler http.Handler) (
-	*H1Platform, *recordingPause, *requestLog,
+	*H1Platform, *requestLog,
 ) {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	pause := &recordingPause{}
 	log := &requestLog{}
 	platform := NewH1(cfg, config.H1Secret{Identifier: "user", Token: "tok"})
 	platform.http = server.Client()
 	platform.baseURL = server.URL
-	platform.pause = pause.pause
-	return platform, pause, log
+	return platform, log
 }
 
 // newTestH1Wrapped builds the platform with the handler wrapped in its
@@ -71,15 +50,14 @@ func newTestH1(t *testing.T, cfg config.H1Config, handler http.Handler) (
 // the log holding every request the server received.
 func newTestH1Wrapped(t *testing.T, cfg config.H1Config,
 	build func(log *requestLog) http.Handler,
-) (*H1Platform, *recordingPause, *requestLog) {
+) (*H1Platform, *requestLog) {
 	var log *requestLog
 	var platform *H1Platform
-	var pause *recordingPause
 	// The handler needs the log before newTestH1 creates it, so build
 	// in two steps: reserve the log, then construct against it.
 	log = &requestLog{}
-	platform, pause, _ = newTestH1(t, cfg, build(log))
-	return platform, pause, log
+	platform, _ = newTestH1(t, cfg, build(log))
+	return platform, log
 }
 
 // requestLog records method, path, and query of every request through
@@ -130,7 +108,7 @@ func programPage(handles ...string) string {
 }
 
 func TestProgramsPaginatesUntilShortPage(t *testing.T) {
-	platform, _, reqLog := newTestH1Wrapped(t, h1TestConfig(2),
+	platform, reqLog := newTestH1Wrapped(t, h1TestConfig(2),
 		func(log *requestLog) http.Handler {
 			return log.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Query().Get("page[number]") {
@@ -188,7 +166,7 @@ func TestProgramsPaginatesUntilShortPage(t *testing.T) {
 }
 
 func TestProgramsExhaustsMaxPagesLoudly(t *testing.T) {
-	platform, _, _ := newTestH1(t, h1TestConfig(2),
+	platform, _ := newTestH1(t, h1TestConfig(2),
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(programPage("alpha", "beta")))
 		}))
@@ -199,7 +177,7 @@ func TestProgramsExhaustsMaxPagesLoudly(t *testing.T) {
 }
 
 func TestProgramWithoutHandleFailsLoudly(t *testing.T) {
-	platform, _, _ := newTestH1(t, h1TestConfig(2),
+	platform, _ := newTestH1(t, h1TestConfig(2),
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"data":[{"attributes":{"name":"no handle"}}]}`))
 		}))
@@ -263,7 +241,7 @@ func TestROEComposesThreeCalls(t *testing.T) {
 	detail := `{"id":"1","type":"program","attributes":{"handle":"example",` +
 		`"name":"example name","submission_state":"open","offers_bounties":true,` +
 		`"currency":"USD","policy":"# Program rules","profile_picture":"https://example.com/p.png"}}`
-	platform, pause, reqLog := newTestH1Wrapped(t, h1TestConfig(2),
+	platform, reqLog := newTestH1Wrapped(t, h1TestConfig(2),
 		func(log *requestLog) http.Handler {
 			return log.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
@@ -370,9 +348,6 @@ func TestROEComposesThreeCalls(t *testing.T) {
 	if !strings.Contains(queries[3], "page[size]=2") {
 		t.Fatalf("digest limit not applied: %q", queries[3])
 	}
-	if len(pause.requested()) == 0 {
-		t.Fatal("scope pacing never engaged")
-	}
 }
 
 func TestProjectReportTolerantID(t *testing.T) {
@@ -403,7 +378,7 @@ func TestProjectReportTolerantID(t *testing.T) {
 }
 
 func TestROEHacktivityMalformedItemFailsLoudly(t *testing.T) {
-	platform, _, _ := newTestH1(t, h1TestConfig(2),
+	platform, _ := newTestH1(t, h1TestConfig(2),
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasSuffix(r.URL.Path, "/hacktivity") {
 				_, _ = w.Write([]byte(`{"data":[{"id":[1],"attributes":{"title":"t"}}]}`))
@@ -421,7 +396,7 @@ func TestROEHacktivityMalformedItemFailsLoudly(t *testing.T) {
 }
 
 func TestROEUnknownHandleRefused(t *testing.T) {
-	platform, _, _ := newTestH1(t, h1TestConfig(2),
+	platform, _ := newTestH1(t, h1TestConfig(2),
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/v1/hackers/programs/ghost" {
 				w.WriteHeader(http.StatusNotFound)
@@ -441,7 +416,7 @@ func TestROEUnknownHandleRefused(t *testing.T) {
 // failure naming the endpoint, never as the unknown-program sentinel.
 func TestROESubresource404IsNotUnknownProgram(t *testing.T) {
 	for _, subPath := range []string{"/structured_scopes", "/hacktivity"} {
-		platform, _, _ := newTestH1(t, h1TestConfig(2),
+		platform, _ := newTestH1(t, h1TestConfig(2),
 			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, subPath) {
 					w.WriteHeader(http.StatusNotFound)
@@ -464,7 +439,7 @@ func TestROESubresource404IsNotUnknownProgram(t *testing.T) {
 }
 
 func TestROEInvalidHandleRejectedBeforeNetwork(t *testing.T) {
-	platform, _, _ := newTestH1(t, h1TestConfig(2),
+	platform, _ := newTestH1(t, h1TestConfig(2),
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			t.Fatal("invalid handle must not reach the network")
 		}))
@@ -478,7 +453,7 @@ func TestScopePacingSpacesRequests(t *testing.T) {
 	cfg := h1TestConfig(2)
 	cfg.ScopePaceSeconds = pace.Seconds()
 
-	platform, _, _ := newTestH1(t, cfg,
+	platform, _ := newTestH1(t, cfg,
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Page 1 returns a full page (2 of 2) so the walk continues
 			// to page 2; page 2 is short and stops it. The hacktivity
@@ -500,8 +475,7 @@ func TestScopePacingSpacesRequests(t *testing.T) {
 				_, _ = w.Write([]byte(detailPayload("example")))
 			}
 		}))
-	// Real pause: two scope pages must take at least one pace interval.
-	platform.pause = sleepContext
+	// Two scope pages must take at least one pace interval.
 
 	started := time.Now()
 	if _, err := platform.ROE(context.Background(), "example"); err != nil {

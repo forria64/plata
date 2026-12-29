@@ -37,7 +37,7 @@ when you come back a month later, your notes are a scratch file
 called `FINAL_v2.txt` and a hypothesis that lived in your head at
 1 a.m., where all the best hypotheses go to vanish.
 
-*PLATA* is the second ledger, handed to a machine that never gets
+*PLATA* is the program board, handed to a machine that never gets
 bored of it, never gets tired of it, and never decides that this
 one entry does not really count.
 
@@ -47,21 +47,17 @@ Before the first tool call, understand the deal. Plata looks. That
 is the entire contract.
 
 It cannot submit a report. It cannot leave a comment. It cannot
-send so much as a thank-you note. The only write surface in the
-entire system is your own engagement log, and it lands in a SQLite
-file on your own disk, where the platform cannot see it and neither
-can anyone else.
+send so much as a thank-you note. It cannot write anything at all.
 
-If that disappoints you, sit with it. A logging tool that can also
-trigger stuff has no business being driven by an agent, and the day
-this one grows a trigger is the day you should delete it for the
-sake of your own safety. The agents who last are the ones who
-write everything down while it is still true.
+If that disappoints you, sit with it. A program-board tool that can
+also trigger stuff has no business being driven by an agent, and the
+day this one grows a trigger is the day you should delete it for the
+sake of your own safety.
 
-## The six tools
+## The three tools
 
 Not a growing family. Not a toolbox with a drawer you have never
-opened. Six tools, and the count is a promise: your agent can hold
+opened. Three tools, and the count is a promise: your agent can hold
 all of them in its head at once, so it will actually use them.
 
 - `list_platforms()`: the preflight. Probes every configured
@@ -95,43 +91,13 @@ all of them in its head at once, so it will actually use them.
   thanked the researcher who tested an asset that left scope in
   March.
 
-- `append_log(platform, program, phase, target, action, observed,
-  refs, scope)`: the ledger. One structured engagement entry.
-  `phase` is `due-diligence`, `recon`, `capture`, `test`,
-  `verification`, or `submission`; `scope` is `in-scope`,
-  `out-of-scope`, or `passive`. Everything except `refs` is
-  mandatory, and `refs` defaults to `none` - an entry that
-  references nothing says so. The server assigns the UTC timestamp
-  and the entry id, per program, forever, and forever is a long
-  time to remember what `t2` meant. Vocabulary mistakes are refused
-  at the door, not quietly shelved for you to regret at report
-  time.
-
-- `read_logs(platform, program, phase, scope, query, order, cursor,
-  limit)`: the replay. One keyset page of the program's log.
-  `order` is `recent` (default, newest first) or `chrono`; `cursor`
-  is the last seen entry id; `next_cursor` is null on the last
-  page. `query` is a substring over `target`, `action`, and
-  `observed`. The whole trail, walkable in either direction, months
-  later, when the memory has the consistency of warm soup.
-
-- `clear_logs(platform, program, confirm)`: the undo. Deletes one
-  program's engagement entries, or the whole platform's logs when
-  `program` is omitted. Local SQLite only; the platform caches are
-  never touched. Destructive by design, so it refuses with
-  `confirm_required` until you pass `confirm: true` - a typo in the
-  platform field deletes nothing. A clear drops and recreates the
-  entries table in one transaction, so the id counter resets: a
-  cleared log's entries start at 1 again. There are worse fates
-  than a clean slate, but not many.
-
 Every tool speaks one failure dialect: `status` (`refused` or
 `failed`), `reason` from a closed list (`invalid_input`,
 `unknown_platform`, `unknown_program`, `invalid_vocabulary`,
-`confirm_required`, `auth_failed`, `transport`, `storage`), and a
-`message` a human can read. The list is closed so your branching
-can be too: handle those eight and you have handled everything the
-server will ever say. It will not surprise you. That is the point.
+`auth_failed`, `transport`, `storage`), and a `message` a human can
+read. The list is closed so your branching can be too: handle those
+seven and you have handled everything the server will ever say. It
+will not surprise you. That is the point.
 
 Agents that want the manual before the ride get one: the doctrine
 ships as an MCP resource at `doc://plata/usage`. Read it. It is
@@ -218,40 +184,18 @@ tree, config and secrets together, as a unit.
 
 ## Storage
 
-Everything lives under `~/.local/share/plata/`, owner-only at 0700,
-because your hunt history is nobody else's business:
+One cache database lives under `~/.local/share/plata/`, owner-only at
+0700:
 
 | Path | Contents |
 |------|----------|
 | `plata.db` | platforms, programs, and the ROE cache (one shared database) |
-| `logs/<platform>/<handle>.db` | one program's engagement log entries |
-
-One `entries` table per program, shaped for evidence:
-
-| Column | Type | Notes |
-|--------|------|-------|
-| `id` | INTEGER | autoincrement primary key; the entry identifier and the keyset pagination cursor |
-| `ts` | TEXT | UTC RFC3339, server-assigned |
-| `phase` | TEXT | CHECK-constrained: `due-diligence`, `recon`, `capture`, `test`, `verification`, `submission` |
-| `target` | TEXT | what the entry was aimed at; mandatory |
-| `refs` | TEXT | pointers elsewhere; defaults to `none` |
-| `action` | TEXT | what was done; mandatory |
-| `observed` | TEXT | what came back, facts only; mandatory |
-| `scope` | TEXT | CHECK-constrained: `in-scope`, `out-of-scope`, `passive` |
-
-`phase` and `scope` are CHECK-constrained at the schema level,
-because the database is the last line of defense and it does not
-care how persuasive the prompt was. Everything except `refs` is
-required at the tool boundary: an entry with a hole in it is not an
-entry, it is a rumor.
 
 ## Tuning
 
 Most numbers are policy, so they live in config with defaults and
 comments in `config/default.toml`. Non-finite values (`nan`, `inf`)
-fail startup, page sizes are clamped, and the log's
-`default_page_size` never exceeds its `max_page_size`; a config
-that guarantees an empty second page dies before it can ship.
+fail startup, and page sizes are clamped.
 
 A few numbers are law, so they live in code: the platform rate
 limits (600 general reads and 50 structured-scope reads per minute
@@ -288,8 +232,8 @@ plata/
 └── internal/
     ├── config/          Paths, seeding, layered decode. Strangers fail loud.
     ├── platforms/       The contract, the registry, and one file per vendor.
-    ├── server/          Six tools, the cache, the render, the embedded doc.
-    └── store/           Two tiers of SQLite: one shared brain, one log per hunt.
+    ├── server/          Three tools, the cache, the render, the embedded doc.
+    └── store/           One shared SQLite cache database.
 ```
 
 The platforms layer is the thesis. The core knows only the

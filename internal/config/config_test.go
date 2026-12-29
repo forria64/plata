@@ -40,8 +40,8 @@ func TestOperatorValuesOverrideTemplate(t *testing.T) {
 	if cfg.Cache.TTLHours != 3 {
 		t.Fatalf("operator value lost: %d", cfg.Cache.TTLHours)
 	}
-	if cfg.Log.MaxPageSize != 200 {
-		t.Fatalf("template default lost: %d", cfg.Log.MaxPageSize)
+	if cfg.List.DefaultLimit != 50 {
+		t.Fatalf("template default lost: %d", cfg.List.DefaultLimit)
 	}
 }
 
@@ -63,15 +63,6 @@ func TestValidationRejectsPageSizePastClamp(t *testing.T) {
 	}
 }
 
-func TestValidationRejectsInvertedLogCaps(t *testing.T) {
-	dir := writeConfigDir(t, strings.Replace(defaultConfigTOML,
-		"max_page_size = 200", "max_page_size = 10", 1))
-	_, err := Load(dir)
-	if err == nil || !strings.Contains(err.Error(), "max_page_size") {
-		t.Fatalf("default page size past the cap must fail: %v", err)
-	}
-}
-
 func TestDefaultsLoad(t *testing.T) {
 	cfg, err := LoadDefault()
 	if err != nil {
@@ -88,9 +79,6 @@ func TestDefaultsLoad(t *testing.T) {
 	}
 	if cfg.H1.ScopePaceSeconds != 1.5 || cfg.H1.HacktivityDigestLimit != 25 {
 		t.Fatalf("h1 pacing defaults wrong: %+v", cfg.H1)
-	}
-	if cfg.Log.DefaultPageSize != 25 || cfg.Log.MaxPageSize != 200 {
-		t.Fatalf("log defaults wrong: %+v", cfg.Log)
 	}
 }
 
@@ -181,7 +169,7 @@ func TestSeedRestoresTemplateAndLeavesOperatorFiles(t *testing.T) {
 func TestLoadLayersOperatorFilesOverDefault(t *testing.T) {
 	dir := writeConfigDir(t, defaultConfigTOML)
 	first := filepath.Join(dir, "10-first.toml")
-	firstContent := "[cache]\nttl_hours = 12\n\n[log]\ndefault_page_size = 40\n"
+	firstContent := "[cache]\nttl_hours = 12\n\n[list]\ndefault_limit = 40\n"
 	if err := os.WriteFile(first, []byte(firstContent), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -198,8 +186,8 @@ func TestLoadLayersOperatorFilesOverDefault(t *testing.T) {
 	if cfg.Cache.TTLHours != 6 {
 		t.Fatalf("later operator file must win: %d", cfg.Cache.TTLHours)
 	}
-	if cfg.Log.DefaultPageSize != 40 {
-		t.Fatalf("key only in the earlier file lost: %v", cfg.Log.DefaultPageSize)
+	if cfg.List.DefaultLimit != 40 {
+		t.Fatalf("key only in the earlier file lost: %v", cfg.List.DefaultLimit)
 	}
 
 	if err := os.WriteFile(second, []byte("[cache]\nwrong_key = 1\n"), 0o644); err != nil {

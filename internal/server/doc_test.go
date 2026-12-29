@@ -35,15 +35,14 @@ func TestDocResourceCarriesDoctrine(t *testing.T) {
 		t.Fatal("embedded doc is empty")
 	}
 	for _, tool := range []string{
-		"list_platforms", "list_programs", "fetch_roe", "append_log",
-		"read_logs", "clear_logs",
+		"list_platforms", "list_programs", "fetch_roe",
 	} {
 		if !strings.Contains(text, tool) {
 			t.Fatalf("doc missing tool %q", tool)
 		}
 	}
 	for _, want := range []string{
-		"BUG BOUNTY LOGGING ONLY", "24h", "next_cursor", "cached",
+		"BUG BOUNTY PROGRAM DATA ONLY", "24h", "cached",
 		"unknown_program",
 	} {
 		if !strings.Contains(text, want) {
@@ -54,8 +53,8 @@ func TestDocResourceCarriesDoctrine(t *testing.T) {
 	// dropped breaks clients that branch on it.
 	for _, reason := range []string{
 		ReasonInvalidInput, ReasonUnknownPlatform, ReasonUnknownProgram,
-		ReasonInvalidVocabulary, ReasonConfirmRequired, ReasonAuthFailed,
-		ReasonTransport, ReasonStorage,
+		ReasonInvalidVocabulary, ReasonAuthFailed, ReasonTransport,
+		ReasonStorage,
 	} {
 		if !strings.Contains(text, "`"+reason+"`") {
 			t.Fatalf("doc missing reason %q", reason)

@@ -46,11 +46,3 @@ scope_pace_seconds = 1.5
 
 # Disclosed-report digest cap inside an ROE document.
 hacktivity_digest_limit = 25
-
-[log]
-
-# read_logs default page size.
-default_page_size = 25
-
-# read_logs ceiling.
-max_page_size = 200

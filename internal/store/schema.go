@@ -3,9 +3,6 @@ package store
 // sharedSchemaVersion is the current shared database schema version.
 const sharedSchemaVersion = 1
 
-// logSchemaVersion is the current log database schema version.
-const logSchemaVersion = 1
-
 // sharedSchemaSQL creates the platforms, programs, and roe_cache tables.
 // Idempotent: applied at every open.
 const sharedSchemaSQL = `
@@ -42,35 +39,6 @@ CREATE TABLE IF NOT EXISTS roe_cache (
 	fetched_at      TEXT NOT NULL,
 	PRIMARY KEY (platform, handle)
 );
-`
-
-// logSchemaSQL creates the schema_version table and the entries table
-// (via logEntriesSchemaSQL). Idempotent: applied at every open.
-const logSchemaSQL = `
-CREATE TABLE IF NOT EXISTS schema_version (
-	version INTEGER NOT NULL
-);
-` + logEntriesSchemaSQL
-
-// logEntriesSchemaSQL creates the engagement log entries table and its
-// index on its own, so the clear path can drop and recreate the table
-// without touching schema_version. The phase and scope vocabularies
-// are schema-enforced: a bad value cannot enter the log through any
-// code path.
-const logEntriesSchemaSQL = `
-CREATE TABLE IF NOT EXISTS entries (
-	id     INTEGER PRIMARY KEY AUTOINCREMENT,
-	ts     TEXT NOT NULL,
-	phase  TEXT NOT NULL CHECK (phase IN
-		('due-diligence','recon','capture','test','verification','submission')),
-	target     TEXT NOT NULL,
-	refs       TEXT NOT NULL DEFAULT 'none',
-	action     TEXT NOT NULL,
-	observed   TEXT NOT NULL,
-	scope      TEXT NOT NULL CHECK (scope IN
-		('in-scope','out-of-scope','passive'))
-);
-CREATE INDEX IF NOT EXISTS idx_entries_ts ON entries (ts);
 `
 
 // PlatformRow is one row of platforms.

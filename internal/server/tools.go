@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,7 +11,7 @@ import (
 
 	"github.com/forria/plata/internal/config"
 	"github.com/forria/plata/internal/platforms"
-	"github.com/forria/plata/internal/store"
+	"github.com/forria/plata/internal/query"
 )
 
 // Server owns the tool handlers. It consumes the platform contract
@@ -22,16 +21,15 @@ type Server struct {
 	// Enabled gates tool registration and live probing per platform,
 	// mirrored from config at wiring time.
 	Enabled map[string]bool
-	Store   *store.Store
 	Cache   *Cache
 	Config  *config.Config
 	Logger  *slog.Logger
 }
 
 // Register attaches the platform-facing tools to the MCP server.
-// The tools are platform-agnostic: the platform is a parameter, the
-// same pattern as the log tools, so the client surface is fixed and a
-// new platform never changes the tool list. Handlers are untyped and
+// The tools are platform-agnostic: the platform is a parameter, so the
+// client surface is fixed and a new platform never changes the tool
+// list. Handlers are untyped and
 // build their results by hand (see okResult), so the schemas are the
 // hand-written ones in schemas.go.
 func (s *Server) Register(mcpServer *mcp.Server) {
@@ -67,37 +65,11 @@ func (s *Server) Register(mcpServer *mcp.Server) {
 			"document for 24h.",
 	}, s.fetchROETool)
 
-	add(&mcp.Tool{
-		Name: "append_log",
-		Description: "BUG BOUNTY LOGGING ONLY: Append one structured " +
-			"engagement log entry for one program. phase and scope are " +
-			"checked vocabularies; the server assigns the timestamp and " +
-			"the sequential entry id.",
-	}, s.appendLog)
-
-	add(&mcp.Tool{
-		Name: "read_logs",
-		Description: "BUG BOUNTY LOGGING ONLY: Read one program's " +
-			"engagement log. order recent (default) walks newest first, " +
-			"chrono oldest first; cursor is the last seen entry id for " +
-			"keyset pagination; phase and scope filter exactly, query " +
-			"filters by substring.",
-	}, s.readLogs)
-
-	add(&mcp.Tool{
-		Name: "clear_logs",
-		Description: "BUG BOUNTY LOGGING ONLY: Delete one program's " +
-			"engagement log entries, or every program's log on one " +
-			"platform (omit program). A platform-wide clear reports 0 " +
-			"when no log files exist. Local-only and destructive; " +
-			"refuses with confirm_required unless confirm is true.",
-	}, s.clearLogs)
-
 	s.registerDoc(mcpServer)
 }
 
 // Preamble is the scope note the core tools carry.
-const Preamble = "BUG BOUNTY LOGGING ONLY: read-only bug bounty " +
+const Preamble = "BUG BOUNTY PROGRAM DATA ONLY: read-only bug bounty " +
 	"program data; never for website or domain recon (use the recon " +
 	"server)."
 
@@ -175,11 +147,11 @@ type listProgramsInput struct {
 
 // listProgramsOutput is the list_programs payload.
 type listProgramsOutput struct {
-	Platform  string        `json:"platform"`
-	FetchedAt string        `json:"fetched_at"`
-	Cached    bool          `json:"cached"`
-	Count     int           `json:"count"`
-	Programs  []programJSON `json:"programs"`
+	Platform  string          `json:"platform"`
+	FetchedAt string          `json:"fetched_at"`
+	Cached    bool            `json:"cached"`
+	Count     int             `json:"count"`
+	Programs  []query.Program `json:"programs"`
 }
 
 // listProgramsTool decodes the arguments and resolves the platform so
@@ -206,8 +178,7 @@ func (s *Server) listProgramsTool(
 func (s *Server) listPrograms(
 	ctx context.Context, platform platforms.Platform, input listProgramsInput,
 ) (*mcp.CallToolResult, error) {
-	if input.Sort != "" && input.Sort != "age" &&
-		input.Sort != "handle" && input.Sort != "name" {
+	if input.Sort != "" && !query.ValidSort(input.Sort) {
 		res := s.refusedResult(ReasonInvalidVocabulary, platform.Name(), "",
 			fmt.Sprintf("unknown sort %q; valid values: age, handle, name", input.Sort))
 		return res, nil
@@ -218,23 +189,24 @@ func (s *Server) listPrograms(
 		return s.platformFailure(err, platform.Name(), ""), nil
 	}
 
-	shown, count, err := filterPrograms(result.Rows, programFilters{
+	options := query.OptionsFromConfig(s.Config)
+	shown, count, err := query.FilterPrograms(result.Rows, query.ProgramFilters{
 		Query:           input.Query,
 		SubmissionState: input.SubmissionState,
 		OffersBounties:  input.OffersBounties,
 		StartedAfter:    input.StartedAfter,
 		StartedBefore:   input.StartedBefore,
 		Sort:            input.Sort,
-		Limit:           s.limitOrDefault(input.Limit),
+		Limit:           options.LimitOrDefault(input.Limit),
 	})
 	if err != nil {
 		res := s.refusedResult(ReasonInvalidInput, platform.Name(), "", err.Error())
 		return res, nil
 	}
 
-	programs := make([]programJSON, 0, len(shown))
+	programs := make([]query.Program, 0, len(shown))
 	for _, row := range shown {
-		programs = append(programs, programToJSON(row))
+		programs = append(programs, query.ProgramFromRow(row))
 	}
 	return okResult(listProgramsOutput{
 		Platform:  platform.Name(),
@@ -250,20 +222,6 @@ type fetchROEInput struct {
 	// Platform is the platform name; unknown names refuse.
 	Platform string `json:"platform" jsonschema:"the platform name"`
 	Handle   string `json:"handle" jsonschema:"the program handle"`
-}
-
-// fetchROEOutput is the fetch_roe payload: one cached ROE document.
-// Scope and Hacktivity are typed any for the same reason as Extra in
-// programJSON: raw JSON must not be inferred as a byte array.
-type fetchROEOutput struct {
-	Platform   string      `json:"platform"`
-	Handle     string      `json:"handle"`
-	FetchedAt  string      `json:"fetched_at"`
-	Cached     bool        `json:"cached"`
-	Meta       programJSON `json:"meta"`
-	Policy     *string     `json:"policy"`
-	Scope      any         `json:"scope"`
-	Hacktivity any         `json:"hacktivity"`
 }
 
 func (s *Server) fetchROETool(
@@ -304,35 +262,11 @@ func (s *Server) fetchROE(
 		return s.platformFailure(err, platform.Name(), input.Handle), nil
 	}
 
-	meta := programJSON{}
-	if err := decodeCachedJSON(result.Row.MetaJSON, &meta); err != nil {
+	view, err := query.ROEFromRow(result.Row, result.Cached)
+	if err != nil {
 		return s.failedStorage(err, platform.Name(), input.Handle), nil
 	}
-	var scope, hacktivity any
-	for _, part := range []struct {
-		raw  string
-		dest *any
-	}{
-		{result.Row.ScopeJSON, &scope},
-		{result.Row.HacktivityJSON, &hacktivity},
-	} {
-		if part.raw == "" {
-			continue
-		}
-		if err := json.Unmarshal([]byte(part.raw), part.dest); err != nil {
-			*part.dest = part.raw
-		}
-	}
-	return okResult(fetchROEOutput{
-		Platform:   result.Row.Platform,
-		Handle:     result.Row.Handle,
-		FetchedAt:  result.Row.FetchedAt,
-		Cached:     result.Cached,
-		Meta:       meta,
-		Policy:     result.Row.PolicyJSON,
-		Scope:      scope,
-		Hacktivity: hacktivity,
-	})
+	return okResult(view)
 }
 
 // platformFailure maps a platform error into the outcome vocabulary:
@@ -345,32 +279,15 @@ func (s *Server) platformFailure(err error, platform, handle string) *mcp.CallTo
 	return s.failedResult(err, platform, handle)
 }
 
-func (s *Server) limitOrDefault(limit int) int {
-	if limit <= 0 {
-		return s.Config.List.DefaultLimit
+// resolvePlatform looks the platform up in the registry. An unknown
+// name is a refusal; the zero output keeps the error result as the
+// only signal.
+func (s *Server) resolvePlatform(name string) (platforms.Platform, *mcp.CallToolResult) {
+	platform, ok := s.Registry.Get(name)
+	if !ok {
+		return nil, s.refusedResult(ReasonUnknownPlatform, name, "",
+			fmt.Sprintf("unknown platform %q; configured platforms "+
+				"are listed by list_platforms", name))
 	}
-	return limit
-}
-
-// decodeCachedJSON unmarshals one cached document's JSON payload into
-// the wire shape. Unknown fields are ignored: the cached payload is
-// platform data the projection already shaped, so only structural
-// corruption surfaces here.
-func decodeCachedJSON(payload string, out any) error {
-	if err := json.Unmarshal([]byte(payload), out); err != nil {
-		return fmt.Errorf("decoding cached document: %w", err)
-	}
-	return nil
-}
-
-// normalizeOrder validates the read_logs order vocabulary exactly as
-// the input schema advertises it, defaulting to recent.
-func normalizeOrder(order string) (string, bool) {
-	switch order {
-	case "":
-		return store.OrderRecent, true
-	case store.OrderRecent, store.OrderChronological:
-		return order, true
-	}
-	return "", false
+	return platform, nil
 }

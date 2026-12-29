@@ -21,7 +21,6 @@ import (
 // table asserts against each handler's JSON output shape.
 type harness struct {
 	t      *testing.T
-	st     *store.Store
 	shared *store.SharedDB
 	cfg    *config.Config
 	cache  *Cache
@@ -69,14 +68,12 @@ func newHarness(t *testing.T) *harness {
 	server := &Server{
 		Registry: registry,
 		Enabled:  map[string]bool{"h1": true},
-		Store:    st,
 		Cache:    cache,
 		Config:   cfg,
 		Logger:   slog.New(slog.NewTextHandler(os.Stderr, nil)),
 	}
 	return &harness{
 		t:      t,
-		st:     st,
 		shared: shared,
 		cfg:    cfg,
 		cache:  cache,
@@ -114,16 +111,8 @@ type op struct {
 	Platform string         `json:"platform,omitempty"`
 	Handle   string         `json:"handle,omitempty"`
 	Query    string         `json:"query,omitempty"`
-	Phase    string         `json:"phase,omitempty"`
-	Scope    string         `json:"scope,omitempty"`
-	Order    string         `json:"order,omitempty"`
-	Cursor   int64          `json:"cursor,omitempty"`
 	Limit    int            `json:"limit,omitempty"`
-	Target   string         `json:"target,omitempty"`
-	Action   string         `json:"action,omitempty"`
-	Observed string         `json:"observed,omitempty"`
 	Sort     string         `json:"sort,omitempty"`
-	Confirm  bool           `json:"confirm,omitempty"`
 	Want     map[string]any `json:"want"`
 }
 
@@ -180,35 +169,6 @@ func (h *harness) invoke(operation op) (*ToolOutcome, map[string]any) {
 			testRequest(typedJSON(fetchROEInput{
 				Platform: operation.Platform,
 				Handle:   operation.Handle,
-			})))
-	case "append_log":
-		result, _ = h.server.appendLog(context.Background(),
-			testRequest(typedJSON(appendLogInput{
-				Platform: operation.Platform,
-				Program:  operation.Handle,
-				Phase:    operation.Phase,
-				Target:   operation.Target,
-				Action:   operation.Action,
-				Observed: operation.Observed,
-				Scope:    operation.Scope,
-			})))
-	case "read_logs":
-		result, _ = h.server.readLogs(context.Background(),
-			testRequest(typedJSON(readLogsInput{
-				Platform: operation.Platform,
-				Program:  operation.Handle,
-				Phase:    operation.Phase,
-				Scope:    operation.Scope,
-				Order:    operation.Order,
-				Cursor:   operation.Cursor,
-				Limit:    operation.Limit,
-			})))
-	case "clear_logs":
-		result, _ = h.server.clearLogs(context.Background(),
-			testRequest(typedJSON(clearLogsInput{
-				Platform: operation.Platform,
-				Program:  operation.Handle,
-				Confirm:  operation.Confirm,
 			})))
 	default:
 		h.t.Fatalf("unknown op tool %q", operation.Tool)

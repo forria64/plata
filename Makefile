@@ -35,8 +35,11 @@ import-boundary:
 			echo "internal/$$pkg must import nothing internal"; exit 1; \
 		fi; \
 	done
-	@if $(GO) list -f '{{join .Imports "\n"}}{{"\n"}}{{join .TestImports "\n"}}{{"\n"}}{{join .XTestImports "\n"}}' ./internal/platforms | grep -v 'plata/internal/config' | grep -q 'forria/plata/internal/'; then \
-		echo "internal/platforms must import only internal/config"; exit 1; \
+	@if $(GO) list -f '{{join .Imports "\n"}}{{"\n"}}{{join .TestImports "\n"}}{{"\n"}}{{join .XTestImports "\n"}}' ./internal/platforms | grep -v 'plata/internal/config' | grep -v 'plata/internal/pacing' | grep -q 'forria/plata/internal/'; then \
+		echo "internal/platforms must import only internal/config and internal/pacing"; exit 1; \
+	fi
+	@if $(GO) list -f '{{join .Imports "\n"}}{{"\n"}}{{join .TestImports "\n"}}{{"\n"}}{{join .XTestImports "\n"}}' ./internal/query | grep -v 'plata/internal/config' | grep -v 'plata/internal/store' | grep -q 'forria/plata/internal/'; then \
+		echo "internal/query must import only internal/config and internal/store"; exit 1; \
 	fi
 	@echo "import boundaries ok"
 

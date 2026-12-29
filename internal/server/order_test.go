@@ -48,24 +48,14 @@ func TestToolOutputOrderPinsCuratedShapes(t *testing.T) {
 	assertWireKeyOrder(t, structuredBytes(t, res),
 		[]string{"platform", "fetched_at", "cached", "count", "programs"})
 
-	res, err = h.server.appendLog(context.Background(),
-		testRequest(typedJSON(appendLogInput{
-			Platform: "h1", Program: "alpha", Phase: "recon",
-			Target: "t", Action: "a", Observed: "o", Scope: "in-scope",
-		})))
+	res, err = h.server.fetchROE(context.Background(), h.fake,
+		fetchROEInput{Platform: "h1", Handle: "alpha"})
 	if err != nil {
-		t.Fatalf("appendLog: %v", err)
+		t.Fatalf("fetchROE: %v", err)
 	}
 	assertWireKeyOrder(t, structuredBytes(t, res),
-		[]string{"platform", "program", "id", "ts"})
-
-	res, err = h.server.readLogs(context.Background(),
-		testRequest(typedJSON(readLogsInput{Platform: "h1", Program: "alpha"})))
-	if err != nil {
-		t.Fatalf("readLogs: %v", err)
-	}
-	assertWireKeyOrder(t, structuredBytes(t, res),
-		[]string{"platform", "program", "count", "entries", "next_cursor"})
+		[]string{"platform", "handle", "fetched_at", "cached", "meta",
+			"policy", "scope", "hacktivity"})
 }
 
 func structuredBytes(t *testing.T, res *mcp.CallToolResult) []byte {

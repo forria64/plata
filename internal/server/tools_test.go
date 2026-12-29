@@ -310,10 +310,10 @@ func TestRefusalShapeOnWire(t *testing.T) {
 	}()
 
 	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
-		Name: "read_logs",
+		Name: "fetch_roe",
 		Arguments: map[string]any{
 			"platform": "bugcrowd",
-			"program":  "alpha",
+			"handle":   "alpha",
 		},
 	})
 	if err != nil {

@@ -54,6 +54,11 @@ linters:
         linters:
           - gosec
         text: 'G304'
+      # G404: jitter is a pacing decision, not security randomness;
+      # crypto/rand would be wrong here.
+      - linters:
+          - gosec
+        text: 'G404'
 
 formatters:
   enable:

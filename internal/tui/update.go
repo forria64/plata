@@ -214,15 +214,6 @@ func (m *App) handleProgramKey(msg tea.KeyPressMsg) tea.Cmd {
 	case key.Matches(msg, m.keys.Filter):
 		m.isFilterEditing = true
 		m.filterInput = m.filter
-	case key.Matches(msg, m.keys.Clear):
-		if m.filter == "" && m.filterInput == "" {
-			return nil
-		}
-		m.filter = ""
-		m.filterInput = ""
-		m.programCursor = 0
-		m.programOffset = 0
-		return m.reloadPrograms()
 	case key.Matches(msg, m.keys.Refresh):
 		return m.reloadPrograms()
 	case key.Matches(msg, m.keys.Back):

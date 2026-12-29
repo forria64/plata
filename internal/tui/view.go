@@ -164,9 +164,9 @@ func (m *App) footerLine() string {
 	switch m.screen {
 	case screenPlatforms:
 	case screenPrograms:
-		hint = "j/k move  enter roe  / search  x clear  esc back  r refresh  ? help  q quit"
+		hint = "j/k move  enter roe  / search  esc back  r refresh  ? help  q quit"
 		if m.filter != "" {
-			hint = "j/k move  enter roe  / search  x clear  esc clear  r refresh  ? help  q quit"
+			hint = "j/k move  enter roe  / search  esc clear  r refresh  ? help  q quit"
 		}
 	case screenROE:
 		hint = "j/k scroll  esc back  r refresh  ? help  q quit"
@@ -182,7 +182,7 @@ func (m *App) alertLine() string {
 	text := ""
 	style := m.theme.warning
 	if m.screen == screenPrograms && m.filter != "" {
-		text = "filter active: matching programs only; press x to clear"
+		text = "filter active: matching programs only; press esc to clear"
 	}
 	if alert != nil {
 		if text != "" {

@@ -311,16 +311,19 @@ func TestFilterEditingAppliesOnEnter(t *testing.T) {
 	if !strings.Contains(app.View().Content, "SEARCH b") {
 		t.Fatalf("active filter must be visible: %s", app.View().Content)
 	}
-	if !strings.Contains(app.View().Content, "x clear") {
-		t.Fatalf("programs footer must advertise clear filter: %s", app.View().Content)
+	if !strings.Contains(app.View().Content, "esc clear") {
+		t.Fatalf("programs footer must advertise esc clear: %s", app.View().Content)
 	}
 	if !strings.Contains(app.View().Content, "filter active") {
 		t.Fatalf("filtered programs must show disclaimer: %s", app.View().Content)
 	}
-	_, cmd = app.Update(specialKey('x'))
+	if !strings.Contains(app.View().Content, "press esc to clear") {
+		t.Fatalf("filtered disclaimer must point at esc: %s", app.View().Content)
+	}
+	_, cmd = app.Update(specialKey(tea.KeyEsc))
 	feed(app, cmd)
 	if app.filter != "" || service.lastFilters.Query != "" {
-		t.Fatalf("x must clear the filter: %+v", app.filter)
+		t.Fatalf("esc must clear the filter: %+v", app.filter)
 	}
 	if strings.Contains(app.View().Content, "filter active") {
 		t.Fatalf("disclaimer must disappear after clear: %s", app.View().Content)

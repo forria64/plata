@@ -15,7 +15,6 @@ type keyMap struct {
 	Refresh  key.Binding
 	Help     key.Binding
 	Quit     key.Binding
-	Clear    key.Binding
 }
 
 func defaultKeys() keyMap {
@@ -68,10 +67,6 @@ func defaultKeys() keyMap {
 			key.WithKeys("q", "ctrl+c"),
 			key.WithHelp("q", "quit"),
 		),
-		Clear: key.NewBinding(
-			key.WithKeys("x"),
-			key.WithHelp("x", "clear search"),
-		),
 	}
 }
 
@@ -92,7 +87,6 @@ func (k keyMap) entries() []helpEntry {
 		{k.Back.Help().Key, k.Back.Help().Desc},
 		{k.Filter.Help().Key, k.Filter.Help().Desc},
 		{k.Refresh.Help().Key, k.Refresh.Help().Desc},
-		{k.Clear.Help().Key, k.Clear.Help().Desc},
 		{k.Help.Help().Key, k.Help.Help().Desc},
 		{k.Quit.Help().Key, k.Quit.Help().Desc},
 	}

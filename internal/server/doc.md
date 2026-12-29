@@ -1,9 +1,7 @@
 # plata usage doctrine
 
-BUG BOUNTY PROGRAM DATA ONLY: read-only bug bounty program data; never
-for website or domain recon (use the recon server). The server fetches
-public program data from bug bounty platform APIs. It cannot submit
-reports, comment, or touch targets.
+The server fetches read-only public program data from bug bounty
+platform APIs. It cannot submit reports, comment, or touch targets.
 
 ## The three tools
 
@@ -21,10 +19,9 @@ parameter; unknown names refuse with `unknown_platform`.
   `handle`, `name`), `limit`. The JSON `count` is the untruncated
   match total; `cached` and `fetched_at` report cache provenance.
 - `fetch_roe` - one program's Rules of Engagement (ROE) from one
-  platform: program meta, the structured scope table, the
-  disclosed-report digest, and the policy text where the platform
-  exposes one. Cached as one document for 24h. A handle the platform
-  does not know refuses with `unknown_program`.
+  platform: program meta, the structured scope table, and the policy
+  text where the platform exposes one. Cached as one document for 24h.
+  A handle the platform does not know refuses with `unknown_program`.
 
 ## The cache model
 
@@ -39,10 +36,9 @@ data untouched.
 ## Judging a program
 
 `fetch_roe` is the whole verdict input: bounty-eligible and
-submission-eligible scope assets, max severity per asset, the
-disclosed-report digest (title, severity, awarded, disclosed date),
-and the policy text. Judge programs on bounty-eligible assets and
-recent disclosed activity; a stale digest is 24h old at most.
+submission-eligible scope assets, max severity per asset, and the
+policy text. Judge programs on bounty-eligible assets and scope
+instructions; a stale document is 24h old at most.
 
 ## Refusals and failures
 

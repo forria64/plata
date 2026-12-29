@@ -17,7 +17,7 @@ import (
 // the bytes clients read.
 func TestProgramRowOrderPinsHandleFirstExtraLast(t *testing.T) {
 	h := newHarness(t)
-	res, err := h.server.listPrograms(context.Background(), h.fake,
+	res, err := h.server.listPrograms(context.Background(), "h1",
 		listProgramsInput{Limit: 1, Sort: "handle"})
 	if err != nil {
 		t.Fatalf("listPrograms: %v", err)
@@ -40,7 +40,7 @@ func TestProgramRowOrderPinsHandleFirstExtraLast(t *testing.T) {
 func TestToolOutputOrderPinsCuratedShapes(t *testing.T) {
 	h := newHarness(t)
 
-	res, err := h.server.listPrograms(context.Background(), h.fake,
+	res, err := h.server.listPrograms(context.Background(), "h1",
 		listProgramsInput{})
 	if err != nil {
 		t.Fatalf("listPrograms: %v", err)
@@ -48,14 +48,14 @@ func TestToolOutputOrderPinsCuratedShapes(t *testing.T) {
 	assertWireKeyOrder(t, structuredBytes(t, res),
 		[]string{"platform", "fetched_at", "cached", "count", "programs"})
 
-	res, err = h.server.fetchROE(context.Background(), h.fake,
+	res, err = h.server.fetchROE(context.Background(), "h1",
 		fetchROEInput{Platform: "h1", Handle: "alpha"})
 	if err != nil {
 		t.Fatalf("fetchROE: %v", err)
 	}
 	assertWireKeyOrder(t, structuredBytes(t, res),
 		[]string{"platform", "handle", "fetched_at", "cached", "meta",
-			"policy", "scope", "hacktivity"})
+			"policy", "scope"})
 }
 
 func structuredBytes(t *testing.T, res *mcp.CallToolResult) []byte {

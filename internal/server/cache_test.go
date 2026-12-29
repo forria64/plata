@@ -8,12 +8,13 @@ import (
 	"time"
 
 	"github.com/forria/plata/internal/platforms"
+	"github.com/forria/plata/internal/query"
 )
 
 // cacheHarness builds the cache against a temp store and a fake
 // platform with a controllable clock.
 type cacheHarness struct {
-	cache *Cache
+	cache *query.Cache
 	fake  *fakePlatform
 }
 
@@ -49,7 +50,7 @@ func TestCacheFirstFetchThenServe(t *testing.T) {
 		t.Fatalf("fetches = %d, want 1", h.fake.fetchCount())
 	}
 
-	h.cache.now = func() time.Time {
+	h.cache.Now = func() time.Time {
 		return time.Date(2026, 12, 11, 13, 0, 0, 0, time.UTC)
 	}
 	third, err := h.cache.Programs(ctx, h.fake)
@@ -77,7 +78,7 @@ func TestCacheFailedRefreshKeepsOldBatch(t *testing.T) {
 
 	// Age the batch past the TTL: a fresh cache never fetches, so the
 	// broken platform below would otherwise never be called.
-	h.cache.now = func() time.Time {
+	h.cache.Now = func() time.Time {
 		return time.Date(2026, 12, 11, 13, 0, 0, 0, time.UTC)
 	}
 	h.fake.programsErr = errFakeTransport
@@ -100,7 +101,7 @@ func TestCacheFailedRefreshKeepsOldBatch(t *testing.T) {
 // calls against a stale cache produce exactly one fetch.
 func TestCacheStampedeSingleFetch(t *testing.T) {
 	h := newCacheHarness(t)
-	h.cache.now = func() time.Time {
+	h.cache.Now = func() time.Time {
 		return time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
 	}
 
@@ -142,7 +143,7 @@ func TestCacheROETTL(t *testing.T) {
 			second.Cached, h.fake.roeFetchCount("alpha"))
 	}
 
-	h.cache.now = func() time.Time {
+	h.cache.Now = func() time.Time {
 		return time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
 	}
 	if _, err = h.cache.ROE(ctx, h.fake, "alpha"); err != nil {

@@ -67,11 +67,17 @@ func userDataDir() (string, error) {
 // target, which is then renamed over it, so a concurrent reader never
 // observes a torn base file.
 func Seed(paths Paths) error {
-	if err := os.MkdirAll(paths.ConfigDir, 0o755); err != nil {
-		return fmt.Errorf("creating %s: %w", paths.ConfigDir, err)
+	themesDir := ThemesDir(paths.ConfigDir)
+	for _, dir := range []string{paths.ConfigDir, themesDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("creating %s: %w", dir, err)
+		}
 	}
-	return writeBase(filepath.Join(paths.ConfigDir, "default.toml"),
-		[]byte(defaultConfigTOML))
+	if err := writeBase(filepath.Join(paths.ConfigDir, "default.toml"),
+		[]byte(defaultConfigTOML)); err != nil {
+		return err
+	}
+	return writeBase(filepath.Join(themesDir, "default.toml"), []byte(defaultThemeTOML))
 }
 
 // writeBase replaces the file at path with content atomically.

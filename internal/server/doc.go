@@ -32,8 +32,8 @@ func (s *Server) registerDoc(mcpServer *mcp.Server) {
 	mcpServer.AddResource(&mcp.Resource{
 		URI:  docResourceURI,
 		Name: "plata usage",
-		Description: Preamble + " The server's usage doctrine: the three " +
-			"tools, the 24h cache model, and the refusal vocabulary.",
+		Description: "The server's usage doctrine: the three tools, the " +
+			"24h cache model, and the refusal vocabulary.",
 		MIMEType: "text/markdown",
 	}, s.readDoc)
 }

@@ -77,7 +77,7 @@ func TestDefaultsLoad(t *testing.T) {
 	if !cfg.H1.Enabled || cfg.H1.PageSize != 100 || cfg.H1.MaxPages != 200 {
 		t.Fatalf("h1 defaults wrong: %+v", cfg.H1)
 	}
-	if cfg.H1.ScopePaceSeconds != 1.5 || cfg.H1.HacktivityDigestLimit != 25 {
+	if cfg.H1.ScopePaceSeconds != 1.5 {
 		t.Fatalf("h1 pacing defaults wrong: %+v", cfg.H1)
 	}
 }
@@ -89,6 +89,14 @@ func writeConfigDir(t *testing.T, content string) string {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "default.toml"),
 		[]byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	themesDir := filepath.Join(dir, "themes")
+	if err := os.MkdirAll(themesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(themesDir, "default.toml"),
+		[]byte(defaultThemeTOML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return dir

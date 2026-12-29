@@ -13,6 +13,7 @@ import (
 
 	"github.com/forria/plata/internal/config"
 	"github.com/forria/plata/internal/platforms"
+	"github.com/forria/plata/internal/query"
 	"github.com/forria/plata/internal/store"
 )
 
@@ -23,7 +24,7 @@ type harness struct {
 	t      *testing.T
 	shared *store.SharedDB
 	cfg    *config.Config
-	cache  *Cache
+	cache  *query.Cache
 	server *Server
 	fake   *fakePlatform
 }
@@ -61,8 +62,8 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache := NewCache(st, cfg.Cache.TTLHours)
-	cache.now = func() time.Time {
+	cache := query.NewCache(st, cfg.Cache.TTLHours)
+	cache.Now = func() time.Time {
 		return time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	}
 	server := &Server{

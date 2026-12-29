@@ -42,7 +42,7 @@ func TestDocResourceCarriesDoctrine(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		"BUG BOUNTY PROGRAM DATA ONLY", "24h", "cached",
+		"read-only public program data", "24h", "cached",
 		"unknown_program",
 	} {
 		if !strings.Contains(text, want) {

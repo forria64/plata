@@ -34,7 +34,6 @@ CREATE TABLE IF NOT EXISTS roe_cache (
 	handle          TEXT NOT NULL,
 	meta_json       TEXT NOT NULL,
 	scope_json      TEXT NOT NULL,
-	hacktivity_json TEXT NOT NULL,
 	policy_json     TEXT,
 	fetched_at      TEXT NOT NULL,
 	PRIMARY KEY (platform, handle)
@@ -65,11 +64,10 @@ type ProgramRow struct {
 // ROERow is one cached Rules of Engagement (ROE) document. The sections stay
 // JSON strings for the same boundary reason as ProgramRow.ExtraJSON.
 type ROERow struct {
-	Platform       string
-	Handle         string
-	MetaJSON       string
-	ScopeJSON      string
-	HacktivityJSON string
-	PolicyJSON     *string
-	FetchedAt      string
+	Platform   string
+	Handle     string
+	MetaJSON   string
+	ScopeJSON  string
+	PolicyJSON *string
+	FetchedAt  string
 }

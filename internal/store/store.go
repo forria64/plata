@@ -50,6 +50,10 @@ func (s *Store) OpenShared(ctx context.Context) (*SharedDB, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := dropLegacyROEColumns(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return &SharedDB{db: db}, nil
 }
 

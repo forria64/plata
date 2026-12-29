@@ -16,8 +16,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -49,9 +51,21 @@ type H1Config struct {
 	MaxPages int `toml:"max_pages"`
 	// ScopePaceSeconds spaces structured-scope requests (50/min limit).
 	ScopePaceSeconds float64 `toml:"scope_pace_seconds"`
-	// HacktivityDigestLimit caps the disclosed-report digest in an ROE
-	// document.
-	HacktivityDigestLimit int `toml:"hacktivity_digest_limit"`
+}
+
+// MCPConfig gates the MCP stdio service in the default supervisor.
+type MCPConfig struct {
+	Enabled bool `toml:"enabled"`
+}
+
+// TUIConfig gates the terminal browser and its loopback SSH transport.
+type TUIConfig struct {
+	Enabled        bool   `toml:"enabled"`
+	Theme          string `toml:"theme"`
+	ThemeName      string `toml:"theme_name"`
+	SSHEnabled     bool   `toml:"ssh_enabled"`
+	SSHListen      string `toml:"ssh_listen"`
+	SSHHostKeyPath string `toml:"ssh_host_key_path"`
 }
 
 // Config is the full configuration. Treat it as read-only after Load
@@ -60,6 +74,9 @@ type Config struct {
 	Cache CacheConfig `toml:"cache"`
 	List  ListConfig  `toml:"list"`
 	H1    H1Config    `toml:"h1"`
+	MCP   MCPConfig   `toml:"mcp"`
+	TUI   TUIConfig   `toml:"tui"`
+	Theme ThemeFile   `toml:"-"`
 }
 
 // LoadDefault decodes the embedded template alone; the server layer's
@@ -73,6 +90,11 @@ func LoadDefault() (*Config, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	theme, err := DefaultTheme()
+	if err != nil {
+		return nil, err
+	}
+	cfg.Theme = theme
 	return cfg, nil
 }
 
@@ -113,6 +135,11 @@ func Load(dir string) (*Config, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	theme, err := LoadTheme(dir, cfg.TUI.ThemeName)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Theme = theme
 	return cfg, nil
 }
 
@@ -178,10 +205,74 @@ func (c *Config) Validate() error {
 	}
 	positiveInt("h1", "max_pages", c.H1.MaxPages)
 	positiveFloat("h1", "scope_pace_seconds", c.H1.ScopePaceSeconds)
-	positiveInt("h1", "hacktivity_digest_limit", c.H1.HacktivityDigestLimit)
+
+	switch c.TUI.Theme {
+	case "auto", "light", "dark":
+	default:
+		errs = append(errs, fmt.Errorf("tui.theme must be auto, light, or dark, got %q", c.TUI.Theme))
+	}
+	if !themeNamePattern.MatchString(c.TUI.ThemeName) {
+		errs = append(errs, fmt.Errorf(
+			"tui.theme_name must match %s, got %q", themeNamePattern, c.TUI.ThemeName))
+	}
+	if c.TUI.SSHEnabled {
+		host, portText, err := net.SplitHostPort(c.TUI.SSHListen)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("tui.ssh_listen %q is not host:port", c.TUI.SSHListen))
+		} else {
+			port, portErr := strconv.Atoi(portText)
+			if portErr != nil || port < 1 || port > 65535 {
+				errs = append(errs, fmt.Errorf("tui.ssh_listen port must be 1-65535, got %q", portText))
+			}
+			if !isLoopbackListenHost(host) {
+				errs = append(errs, fmt.Errorf(
+					"tui.ssh_listen host must be loopback while SSH auth is disabled, got %q", host))
+			}
+		}
+	}
+	if _, err := HostKeyPath(c.TUI.SSHHostKeyPath); err != nil {
+		errs = append(errs, fmt.Errorf("tui.%w", err))
+	}
 
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
 	return nil
+}
+
+func isLoopbackListenHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// HostKeyPath is the canonical tui.ssh_host_key_path validator shared by
+// config validation and the SSH wiring. Empty means the default path
+// under the data directory.
+func HostKeyPath(configured string) (string, error) {
+	if configured == "" {
+		return "", nil
+	}
+	if strings.TrimSpace(configured) != configured {
+		return "", fmt.Errorf("ssh_host_key_path must not have surrounding whitespace, got %q", configured)
+	}
+	if strings.ContainsRune(configured, '\x00') {
+		return "", fmt.Errorf("ssh_host_key_path contains a NUL byte")
+	}
+	if strings.ContainsRune(configured, '$') {
+		return "", fmt.Errorf("ssh_host_key_path must not contain '$': %q", configured)
+	}
+	if !filepath.IsAbs(configured) {
+		return "", fmt.Errorf("ssh_host_key_path must be absolute, got %q", configured)
+	}
+	clean := filepath.Clean(configured)
+	if clean != configured {
+		return "", fmt.Errorf("ssh_host_key_path must be clean, got %q", configured)
+	}
+	if clean == string(filepath.Separator) {
+		return "", fmt.Errorf("ssh_host_key_path must name a file, not a directory root")
+	}
+	return clean, nil
 }

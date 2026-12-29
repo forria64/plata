@@ -24,7 +24,6 @@ func h1TestConfig(pageSize int) config.H1Config {
 		PageSize:              pageSize,
 		MaxPages:              3,
 		ScopePaceSeconds:      0.01,
-		HacktivityDigestLimit: 2,
 	}
 }
 
@@ -258,21 +257,6 @@ func TestROEComposesThreeCalls(t *testing.T) {
 						return
 					}
 					_, _ = w.Write([]byte(`{"data":[]}`))
-				case r.URL.Path == "/v1/hackers/hacktivity":
-					// Shape verified against the live API: the id is a
-					// JSON number, the feed carries non-report entries,
-					// and the report link ships in attributes.url.
-					_, _ = w.Write([]byte(`{"data":[` +
-						`{"id":111,"type":"hacktivity_item","attributes":{` +
-						`"title":"xss in admin","severity_rating":"critical",` +
-						`"total_awarded_amount":1500.5,` +
-						`"disclosed_at":"2026-06-01T00:00:00Z",` +
-						`"url":"https://hackerone.com/reports/111"}},` +
-						`{"id":222,"type":"hacktivity_item","attributes":{` +
-						`"title":"idor","severity_rating":"high",` +
-						`"disclosed_at":"2026-05-01T00:00:00Z"}},` +
-						`{"id":333,"type":"hacktivity_item","attributes":{` +
-						`"severity_rating":"low"}}]}`))
 				default:
 					w.WriteHeader(http.StatusNotFound)
 				}
@@ -297,31 +281,6 @@ func TestROEComposesThreeCalls(t *testing.T) {
 	if document.Scope[1].MaxSeverity != nil || document.Scope[1].Instruction != nil {
 		t.Fatalf("nil fields must stay nil: %+v", document.Scope[1])
 	}
-	if len(document.Hacktivity) != 2 {
-		t.Fatalf("hacktivity = %d, want 2 reports with the title-less entry skipped",
-			len(document.Hacktivity))
-	}
-	if document.Hacktivity[0].Severity == nil ||
-		*document.Hacktivity[0].Severity != "critical" {
-		t.Fatalf("severity_rating lost: %+v", document.Hacktivity[0])
-	}
-	if document.Hacktivity[1].Severity == nil ||
-		*document.Hacktivity[1].Severity != "high" {
-		t.Fatalf("severity_rating lost: %+v", document.Hacktivity[1])
-	}
-	if document.Hacktivity[0].URL != "https://hackerone.com/reports/111" {
-		t.Fatalf("attributes.url must win when present: %q", document.Hacktivity[0].URL)
-	}
-	if document.Hacktivity[1].URL != reportBaseURL+"222" {
-		t.Fatalf("numeric id must build the link when url is absent: %q",
-			document.Hacktivity[1].URL)
-	}
-	if document.Hacktivity[0].Awarded == nil || *document.Hacktivity[0].Awarded != 1500.5 {
-		t.Fatalf("awarded amount lost: %+v", document.Hacktivity[0])
-	}
-	if document.Hacktivity[1].Awarded != nil {
-		t.Fatalf("absent amount must stay nil: %+v", document.Hacktivity[1])
-	}
 	if document.Policy == nil || *document.Policy != "# Program rules" {
 		t.Fatalf("policy must come from the detail attributes: %v", document.Policy)
 	}
@@ -335,63 +294,12 @@ func TestROEComposesThreeCalls(t *testing.T) {
 		}
 	}
 
-	methods, paths, queries := reqLog.snapshot()
-	if len(methods) != 4 {
-		t.Fatalf("requests = %d, want detail + 2 scope pages + hacktivity", len(methods))
+	methods, paths, _ := reqLog.snapshot()
+	if len(methods) != 3 {
+		t.Fatalf("requests = %d, want detail + 2 scope pages", len(methods))
 	}
 	if paths[0] != "/v1/hackers/programs/example" {
 		t.Fatalf("meta must come from the single-program endpoint: %q", paths[0])
-	}
-	if !strings.Contains(queries[3], "team_handle%3Aexample+AND+disclosed%3Atrue") {
-		t.Fatalf("team filter missing or not exact: %q", queries[3])
-	}
-	if !strings.Contains(queries[3], "page[size]=2") {
-		t.Fatalf("digest limit not applied: %q", queries[3])
-	}
-}
-
-func TestProjectReportTolerantID(t *testing.T) {
-	tests := []struct {
-		name    string
-		item    string
-		wantURL string
-		wantErr bool
-	}{
-		{"numeric id", `{"id":111,"attributes":{"title":"t"}}`, reportBaseURL + "111", false},
-		{"string id", `{"id":"111","attributes":{"title":"t"}}`, reportBaseURL + "111", false},
-		{"id is an array", `{"id":[111],"attributes":{"title":"t"}}`, "", true},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			report, err := projectReport(json.RawMessage(test.item))
-			if (err != nil) != test.wantErr {
-				t.Fatalf("projectReport error = %v, wantErr = %v", err, test.wantErr)
-			}
-			if err != nil {
-				return
-			}
-			if report.URL != test.wantURL {
-				t.Fatalf("url = %q, want %q", report.URL, test.wantURL)
-			}
-		})
-	}
-}
-
-func TestROEHacktivityMalformedItemFailsLoudly(t *testing.T) {
-	platform, _ := newTestH1(t, h1TestConfig(2),
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasSuffix(r.URL.Path, "/hacktivity") {
-				_, _ = w.Write([]byte(`{"data":[{"id":[1],"attributes":{"title":"t"}}]}`))
-				return
-			}
-			_, _ = w.Write([]byte(detailPayload("example")))
-		}))
-	_, err := platform.ROE(context.Background(), "example")
-	if err == nil {
-		t.Fatal("malformed hacktivity item must fail the fetch, not emit an empty row")
-	}
-	if !strings.Contains(err.Error(), "hacktivity item 0") {
-		t.Fatalf("error must name the offending item: %v", err)
 	}
 }
 
@@ -412,10 +320,10 @@ func TestROEUnknownHandleRefused(t *testing.T) {
 
 // TestROESubresource404IsNotUnknownProgram pins the 404 mapping split:
 // only the detail call's 404 means the program does not exist. A 404 on
-// the scope or hacktivity endpoint must surface as a plain transport
+// the scope endpoint must surface as a plain transport
 // failure naming the endpoint, never as the unknown-program sentinel.
 func TestROESubresource404IsNotUnknownProgram(t *testing.T) {
-	for _, subPath := range []string{"/structured_scopes", "/hacktivity"} {
+	for _, subPath := range []string{"/structured_scopes"} {
 		platform, _ := newTestH1(t, h1TestConfig(2),
 			http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, subPath) {
@@ -456,9 +364,7 @@ func TestScopePacingSpacesRequests(t *testing.T) {
 	platform, _ := newTestH1(t, cfg,
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Page 1 returns a full page (2 of 2) so the walk continues
-			// to page 2; page 2 is short and stops it. The hacktivity
-			// list endpoint returns a data array, not the detail
-			// envelope.
+			// to page 2; page 2 is short and stops it.
 			switch {
 			case strings.HasSuffix(r.URL.Path, "/structured_scopes"):
 				switch r.URL.Query().Get("page[number]") {
@@ -469,8 +375,6 @@ func TestScopePacingSpacesRequests(t *testing.T) {
 				default:
 					_, _ = w.Write([]byte(`{"data":[]}`))
 				}
-			case strings.HasSuffix(r.URL.Path, "/hacktivity"):
-				_, _ = w.Write([]byte(`{"data":[]}`))
 			default:
 				_, _ = w.Write([]byte(detailPayload("example")))
 			}

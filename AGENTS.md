@@ -18,6 +18,7 @@ The module is `github.com/forria/plata`, a Go MCP stdio server for read-only bug
 ### What this is
 
 plata is a read-only bug bounty program board served over stdio using `github.com/modelcontextprotocol/go-sdk`.
+The default `plata` process runs enabled services from config: the MCP stdio server and a loopback SSH TUI; `plata tui` runs the same read-only browser locally.
 It exposes three MCP tools (`list_platforms`, `list_programs`, `fetch_roe`) and one resource (`doc://plata/usage`).
 It cannot submit reports, comment, or write to any platform; the only local write is the program and ROE cache in SQLite.
 
@@ -29,7 +30,8 @@ flowchart TB
 
     cmd["cmd/plata: entrypoint, paths, seeding, wiring"]:::existing
     server["internal/server: three MCP tool handlers and cache"]:::existing
-    query["internal/query: shared read model and sort vocabulary"]:::existing
+    query["internal/query: shared read service, cache, filtering, and views"]:::existing
+    tui["internal/tui: Bubble Tea terminal browser"]:::existing
     platforms["internal/platforms: Platform contract and vendor files"]:::existing
     pacing["internal/pacing: shared token bucket"]:::existing
     config["internal/config: layered TOML and secrets"]:::existing
@@ -37,7 +39,9 @@ flowchart TB
 
     cmd -->|"wires dependencies"| server
     cmd -->|"wires dependencies"| platforms
+    cmd -->|"local TUI and SSH transport"| tui
     server -->|"read models and filtering"| query
+    tui -->|"platforms, programs, and ROE"| query
     server -->|"cached reads and writes"| store
     server -->|"platform calls"| platforms
     platforms -->|"scope request pacing"| pacing
@@ -52,7 +56,8 @@ flowchart TB
 |-------|-----------------|
 | `internal/config` and `internal/store` | must import nothing internal |
 | `internal/platforms` | must import only `internal/config` and `internal/pacing` |
-| `internal/query` | must import only `internal/config` and `internal/store` |
+| `internal/query` | must import only `internal/config`, `internal/store`, and `internal/platforms` |
+| `internal/tui` | must import only `internal/query` |
 | `internal/pacing` | must import nothing internal |
 
 ### Data flow
@@ -60,8 +65,11 @@ flowchart TB
 1. `list_platforms` probes every enabled platform live through `Platform.Health`; disabled platforms list unprobed.
 2. `list_programs` calls `Cache.Programs`, which serves a fresh SQLite batch or fetches and replaces the whole batch under one timestamp.
 3. `fetch_roe` calls `Cache.ROE`, which serves a fresh ROE document or fetches and caches it as one unit.
-4. `internal/query` owns the wire views (`Program`, `ROEView`), the filter and sort rules, and the read defaults; handlers stay thin presenters.
-5. `internal/platforms` owns vendor-specific auth, endpoints, pagination, pacing, and projection; it never touches the store.
+4. `internal/query` owns the wire views (`Program`, `ROEView`), the cache, the shared `Service`, the filter and sort rules, and the read defaults; MCP handlers and the TUI consume the same `Service`.
+5. `plata tui` runs the read-only Bubble Tea browser over the same `query.Service`; the TUI never calls the store or platform APIs directly.
+6. The default service supervisor starts MCP stdio and the loopback SSH TUI (`127.0.0.1:23235`); SSH has no auth and is loopback-only.
+7. Theme files are seeded under `<config>/themes/default.toml`; operator overlays under `themes/<name>/*.toml` merge lexicographically, and strict unknown-key and color validation fails startup.
+8. `internal/platforms` owns vendor-specific auth, endpoints, pagination, pacing, and projection; it never touches the store.
 
 ## Rules and Conventions
 
@@ -76,6 +84,8 @@ flowchart TB
 | Store boundary | `internal/store` imports nothing internal and exchanges plain rows and JSON strings only; callers own domain conversion. |
 | Platform seam | A new platform is one file in `internal/platforms`, one secrets section, and one line in `cmd/plata/wiring.go`; the core sees only the `Platform` interface. |
 | Request pacing | Structured-scope requests go through `internal/pacing.Throttle`; hard rate ceilings stay in code, not config. |
+| Platform display names | User-facing labels come from `Platform.DisplayName()` (`HACKER ONE` for `h1`); `h1` stays the config, database, and tool-argument identifier. |
+| TUI theming | All TUI text routes through semantic theme tokens; theme files are binary-owned with operator overlays, and `NO_COLOR`/`TERM=dumb` force plain output. |
 | Safe path components | Handles are validated against `^[A-Za-z0-9_-]{1,64}$` before any URL path or file use. |
 | Fail loud on incomplete data | Pagination exhaustion, malformed API items, and unknown handles fail explicitly instead of truncating or skipping. |
 | Operational logging | Log through `slog` as JSON on stderr; stdout belongs to the MCP JSON-RPC stream. |

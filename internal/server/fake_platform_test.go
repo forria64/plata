@@ -36,6 +36,13 @@ func newFakePlatform(name string) *fakePlatform {
 
 func (f *fakePlatform) Name() string { return f.name }
 
+func (f *fakePlatform) DisplayName() string {
+	if f.name == "h1" {
+		return "HACKER ONE"
+	}
+	return f.name
+}
+
 func (f *fakePlatform) Health(context.Context) (platforms.Health, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -102,11 +109,10 @@ func sampleProgram(platformName, handle string) platforms.Program {
 
 func sampleROE(platformName, handle string) platforms.ROE {
 	return platforms.ROE{
-		Platform:   platformName,
-		Handle:     handle,
-		Meta:       sampleProgram(platformName, handle),
-		Scope:      []platforms.ScopeAsset{{Identifier: handle + ".com", BountyEligible: true}},
-		Hacktivity: []platforms.Report{{Title: strPtr("xss"), Severity: strPtr("high")}},
+		Platform: platformName,
+		Handle:   handle,
+		Meta:     sampleProgram(platformName, handle),
+		Scope:    []platforms.ScopeAsset{{Identifier: handle + ".com", BountyEligible: true}},
 	}
 }
 

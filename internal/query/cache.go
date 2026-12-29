@@ -1,4 +1,4 @@
-package server
+package query
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 )
 
 // Cache is the lazy TTL layer over the store and the Platform
-// interface: a tool call serves the cached batch when its timestamp is
+// interface: a call serves the cached batch when its timestamp is
 // fresh, otherwise it fetches, replaces the batch in one transaction
 // under one new timestamp, and reports the miss. Keyed mutexes
 // serialize concurrent fetches per platform (program lists) and per
@@ -23,8 +23,8 @@ import (
 type Cache struct {
 	store *store.Store
 	ttl   time.Duration
-	// now is the clock seam (tests inject a fixed clock).
-	now func() time.Time
+	// Now is the clock seam (tests inject a fixed clock).
+	Now func() time.Time
 
 	mu           sync.Mutex
 	programLocks map[string]*sync.Mutex
@@ -36,7 +36,7 @@ func NewCache(st *store.Store, ttlHours int) *Cache {
 	return &Cache{
 		store:        st,
 		ttl:          time.Duration(ttlHours) * time.Hour,
-		now:          time.Now,
+		Now:          time.Now,
 		programLocks: map[string]*sync.Mutex{},
 		roeLocks:     map[string]*sync.Mutex{},
 	}
@@ -111,7 +111,7 @@ func (c *Cache) Programs(ctx context.Context, platform platforms.Platform) (
 	if err != nil {
 		return ProgramsResult{}, err
 	}
-	fetchedAt = c.now().UTC().Format(time.RFC3339)
+	fetchedAt = c.Now().UTC().Format(time.RFC3339)
 	rows := make([]store.ProgramRow, 0, len(programs))
 	for _, program := range programs {
 		extra := ""
@@ -167,7 +167,7 @@ func (c *Cache) ROE(ctx context.Context, platform platforms.Platform, handle str
 	if err != nil {
 		return ROEResult{}, err
 	}
-	fetchedAt := c.now().UTC().Format(time.RFC3339)
+	fetchedAt := c.Now().UTC().Format(time.RFC3339)
 	stored, err := storeROE(document, fetchedAt)
 	if err != nil {
 		return ROEResult{}, err
@@ -189,7 +189,7 @@ func (c *Cache) fresh(fetchedAt string) bool {
 	if err != nil {
 		return false
 	}
-	return c.now().Sub(parsed) < c.ttl
+	return c.Now().Sub(parsed) < c.ttl
 }
 
 // storeROE serializes the document into the store's row shape.
@@ -202,17 +202,12 @@ func storeROE(document platforms.ROE, fetchedAt string) (store.ROERow, error) {
 	if err != nil {
 		return store.ROERow{}, fmt.Errorf("serializing scope: %w", err)
 	}
-	hacktivityJSON, err := jsonMarshal(document.Hacktivity)
-	if err != nil {
-		return store.ROERow{}, fmt.Errorf("serializing hacktivity: %w", err)
-	}
 	row := store.ROERow{
-		Platform:       document.Platform,
-		Handle:         document.Handle,
-		MetaJSON:       metaJSON,
-		ScopeJSON:      scopeJSON,
-		HacktivityJSON: hacktivityJSON,
-		FetchedAt:      fetchedAt,
+		Platform:  document.Platform,
+		Handle:    document.Handle,
+		MetaJSON:  metaJSON,
+		ScopeJSON: scopeJSON,
+		FetchedAt: fetchedAt,
 	}
 	if document.Policy != nil {
 		policy := *document.Policy

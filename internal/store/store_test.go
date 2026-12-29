@@ -134,8 +134,8 @@ func TestROECacheRoundTrip(t *testing.T) {
 	row := ROERow{
 		Platform: "h1", Handle: "example",
 		MetaJSON: `{"handle":"example"}`, ScopeJSON: "[]",
-		HacktivityJSON: "[]", PolicyJSON: nil,
-		FetchedAt: "2026-12-10T00:00:00Z",
+		PolicyJSON: nil,
+		FetchedAt:  "2026-12-10T00:00:00Z",
 	}
 	if err := db.UpsertROE(ctx, row); err != nil {
 		t.Fatalf("UpsertROE: %v", err)

@@ -76,7 +76,7 @@ func TestListPlatformsShape(t *testing.T) {
 // untruncated match total, programs is capped by limit.
 func TestListProgramsLimitAndCount(t *testing.T) {
 	h := newHarness(t)
-	res, ferr := h.server.listPrograms(context.Background(), h.fake,
+	res, ferr := h.server.listPrograms(context.Background(), "h1",
 		listProgramsInput{Limit: 2, Sort: "handle"})
 	if ferr != nil {
 		t.Fatalf("listPrograms: %v", ferr)
@@ -95,7 +95,7 @@ func TestListProgramsLimitAndCount(t *testing.T) {
 func TestListProgramsBountyFilter(t *testing.T) {
 	h := newHarness(t)
 	yes := true
-	res, ferr := h.server.listPrograms(context.Background(), h.fake,
+	res, ferr := h.server.listPrograms(context.Background(), "h1",
 		listProgramsInput{OffersBounties: &yes})
 	if ferr != nil {
 		t.Fatal(ferr)
@@ -106,7 +106,7 @@ func TestListProgramsBountyFilter(t *testing.T) {
 		t.Fatalf("bounty=true count %d, want 2", out.Count)
 	}
 	no := false
-	res, ferr = h.server.listPrograms(context.Background(), h.fake,
+	res, ferr = h.server.listPrograms(context.Background(), "h1",
 		listProgramsInput{OffersBounties: &no})
 	if ferr != nil {
 		t.Fatal(ferr)
@@ -121,7 +121,7 @@ func TestListProgramsBountyFilter(t *testing.T) {
 // programs are excluded when a bound is set, and bad input refuses.
 func TestListProgramsStartedBounds(t *testing.T) {
 	h := newHarness(t)
-	res, ferr := h.server.listPrograms(context.Background(), h.fake,
+	res, ferr := h.server.listPrograms(context.Background(), "h1",
 		listProgramsInput{StartedAfter: "2026-01-01"})
 	if ferr != nil {
 		t.Fatal(ferr)
@@ -132,7 +132,7 @@ func TestListProgramsStartedBounds(t *testing.T) {
 		t.Fatalf("undated programs must be excluded when bounds are set: %d", out.Count)
 	}
 
-	res, _ = h.server.listPrograms(context.Background(), h.fake,
+	res, _ = h.server.listPrograms(context.Background(), "h1",
 		listProgramsInput{StartedAfter: "not-a-date"})
 	outcome := decodeOutcome(t, res)
 	if outcome.Status != StatusRefused || outcome.Reason != ReasonInvalidInput {
@@ -143,7 +143,7 @@ func TestListProgramsStartedBounds(t *testing.T) {
 // TestListProgramsSortVocabulary pins the sort refusal.
 func TestListProgramsSortVocabulary(t *testing.T) {
 	h := newHarness(t)
-	res, _ := h.server.listPrograms(context.Background(), h.fake,
+	res, _ := h.server.listPrograms(context.Background(), "h1",
 		listProgramsInput{Sort: "vibes"})
 	outcome := decodeOutcome(t, res)
 	if outcome.Status != StatusRefused || outcome.Reason != ReasonInvalidVocabulary {
@@ -155,7 +155,7 @@ func TestListProgramsSortVocabulary(t *testing.T) {
 // refresh surfaces the error and the cached batch stays intact.
 func TestCacheFailureLeavesOldRows(t *testing.T) {
 	h := newHarness(t)
-	if _, ferr := h.server.listPrograms(context.Background(), h.fake,
+	if _, ferr := h.server.listPrograms(context.Background(), "h1",
 		listProgramsInput{}); ferr != nil {
 		t.Fatal(ferr)
 	}
@@ -163,12 +163,12 @@ func TestCacheFailureLeavesOldRows(t *testing.T) {
 
 	// Age the cache past the TTL so the next call must fetch, then
 	// break the platform.
-	h.cache.now = func() time.Time {
+	h.cache.Now = func() time.Time {
 		return time.Date(2026, 12, 11, 13, 0, 0, 0, time.UTC)
 	}
 	h.fake.programsErr = errFakeTransport
 
-	res, _ := h.server.listPrograms(context.Background(), h.fake,
+	res, _ := h.server.listPrograms(context.Background(), "h1",
 		listProgramsInput{})
 	outcome := decodeOutcome(t, res)
 	if outcome.Status != StatusFailed || outcome.Reason != ReasonTransport {
@@ -182,7 +182,7 @@ func TestCacheFailureLeavesOldRows(t *testing.T) {
 	// The cache still serves after recovery: the failure changed
 	// nothing, and the recovered call refetches into the old rows.
 	h.fake.programsErr = nil
-	res, ferr := h.server.listPrograms(context.Background(), h.fake,
+	res, ferr := h.server.listPrograms(context.Background(), "h1",
 		listProgramsInput{Limit: 1})
 	if ferr != nil {
 		t.Fatal(ferr)
@@ -202,11 +202,11 @@ func TestCacheFailureLeavesOldRows(t *testing.T) {
 // failed/auth_failed.
 func TestPlatformFailureReason(t *testing.T) {
 	h := newHarness(t)
-	h.cache.now = func() time.Time {
+	h.cache.Now = func() time.Time {
 		return time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
 	}
 	h.fake.programsErr = errFakeTransport
-	res, _ := h.server.listPrograms(context.Background(), h.fake,
+	res, _ := h.server.listPrograms(context.Background(), "h1",
 		listProgramsInput{})
 	outcome := decodeOutcome(t, res)
 	if outcome.Status != StatusFailed || outcome.Reason != ReasonTransport {
@@ -215,7 +215,7 @@ func TestPlatformFailureReason(t *testing.T) {
 
 	h.fake.programsErr = &platforms.AuthError{StatusCode: 401,
 		Detail: "rejected"}
-	res, _ = h.server.listPrograms(context.Background(), h.fake,
+	res, _ = h.server.listPrograms(context.Background(), "h1",
 		listProgramsInput{})
 	outcome = decodeOutcome(t, res)
 	if outcome.Status != StatusFailed || outcome.Reason != ReasonAuthFailed {
@@ -226,7 +226,7 @@ func TestPlatformFailureReason(t *testing.T) {
 // TestFetchROERefusedForInvalidHandle pins the handle boundary.
 func TestFetchROERefusedForInvalidHandle(t *testing.T) {
 	h := newHarness(t)
-	res, _ := h.server.fetchROE(context.Background(), h.fake,
+	res, _ := h.server.fetchROE(context.Background(), "h1",
 		fetchROEInput{Handle: "bad/handle"})
 	outcome := decodeOutcome(t, res)
 	if outcome.Status != StatusRefused || outcome.Reason != ReasonInvalidInput {
@@ -236,7 +236,7 @@ func TestFetchROERefusedForInvalidHandle(t *testing.T) {
 
 // TestOutputSchemaAllowsRawJSON pins the inferred output schema for the
 // platform tools: fields carrying platform-specific raw JSON (extra,
-// scope, hacktivity) must validate any JSON value, not the byte-array
+// scope) must validate any JSON value, not the byte-array
 // schema the SDK infers for json.RawMessage. The live h1 payloads are
 // objects and arrays, which the byte-array schema rejects at call time.
 func TestOutputSchemaAllowsRawJSON(t *testing.T) {

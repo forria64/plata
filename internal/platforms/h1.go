@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -21,15 +20,6 @@ const baseURL = "https://api.hackerone.com"
 // maxBodyBytes bounds one API response body: a broken endpoint cannot
 // stream unbounded bytes into the process.
 const maxBodyBytes = 32 << 20
-
-// reportBaseURL prefixes the disclosed-report links.
-const reportBaseURL = "https://hackerone.com/reports/"
-
-// hacktivityTeamFilter is the exact team filter. The documented field
-// is `team`; `team_handle` is the exact-match variant verified against
-// the live API after `team` was observed fuzzy-matching display names
-// and leaking other programs' reports.
-const hacktivityTeamFilter = "team_handle:%s AND disclosed:true"
 
 // userAgent identifies the server to the API.
 const userAgent = "github.com/forria/plata (bug-bounty-engagement-logging)"
@@ -64,6 +54,9 @@ func NewH1(cfg config.H1Config, creds config.H1Secret) *H1Platform {
 
 // Name is the platform identifier.
 func (h *H1Platform) Name() string { return "h1" }
+
+// DisplayName is the human-facing platform label.
+func (h *H1Platform) DisplayName() string { return "HACKER ONE" }
 
 // Health verifies the configured credentials live against the reports
 // endpoint. 401/403 means the platform answered but rejected the
@@ -114,12 +107,12 @@ func (h *H1Platform) Programs(ctx context.Context) ([]Program, error) {
 }
 
 // ROE composes one program's Rules of Engagement (ROE) document from
-// three pure API calls: the single-program detail for meta, the paced
-// structured scopes, and the disclosed-report digest. A 404 on the
-// detail call refuses as ErrUnknownProgram; a 404 on a sub-resource
-// call is a transport failure naming the endpoint, since the program
-// itself already proved it exists. The document never reads the store:
-// caching happens in the core.
+// two pure API calls: the single-program detail for meta and the paced
+// structured scopes. A 404 on the detail call refuses as
+// ErrUnknownProgram; a 404 on a sub-resource call is a transport
+// failure naming the endpoint, since the program itself already proved
+// it exists. The document never reads the store: caching happens in
+// the core.
 func (h *H1Platform) ROE(ctx context.Context, handle string) (ROE, error) {
 	if !ValidateHandle(handle) {
 		return ROE{}, fmt.Errorf("invalid program handle %q", handle)
@@ -149,12 +142,6 @@ func (h *H1Platform) ROE(ctx context.Context, handle string) (ROE, error) {
 		return ROE{}, err
 	}
 	document.Scope = scope
-
-	reports, err := h.hacktivity(ctx, handle)
-	if err != nil {
-		return ROE{}, err
-	}
-	document.Hacktivity = reports
 
 	return document, nil
 }
@@ -191,33 +178,6 @@ func (h *H1Platform) scopes(ctx context.Context, handle string) ([]ScopeAsset, e
 // paceScopes waits for the configured floor between scope requests.
 func (h *H1Platform) paceScopes(ctx context.Context) error {
 	return h.scopePace.Wait(ctx)
-}
-
-// hacktivity fetches one page of disclosed reports with the exact team
-// filter. The queryString parameter is documented as required, and the
-// server always composes it.
-func (h *H1Platform) hacktivity(ctx context.Context, handle string) ([]Report, error) {
-	query := fmt.Sprintf(hacktivityTeamFilter, handle)
-	items, err := h.listPage(ctx, fmt.Sprintf(
-		"/v1/hackers/hacktivity?page[number]=1&page[size]=%d&queryString=%s",
-		h.cfg.HacktivityDigestLimit, url.QueryEscape(query)))
-	if err != nil {
-		return nil, err
-	}
-	reports := make([]Report, 0, len(items))
-	for index, item := range items {
-		report, err := projectReport(item)
-		if err != nil {
-			return nil, fmt.Errorf("hacktivity item %d: %w", index, err)
-		}
-		if report.Title == nil {
-			// The feed also carries entries that are not disclosed
-			// reports; the digest keeps reports only.
-			continue
-		}
-		reports = append(reports, report)
-	}
-	return reports, nil
 }
 
 // get performs one authenticated GET and returns the body. 401/403
@@ -427,63 +387,6 @@ func projectScopeAsset(item json.RawMessage) (ScopeAsset, error) {
 		MaxSeverity:        parsed.Attributes.MaxSeverity,
 		Instruction:        parsed.Attributes.Instruction,
 	}, nil
-}
-
-// reportID tolerates the live hacktivity feed, where the item id is a
-// JSON number, while other resources carry string ids.
-type reportID string
-
-func (id *reportID) UnmarshalJSON(raw []byte) error {
-	var number json.Number
-	if err := json.Unmarshal(raw, &number); err == nil {
-		*id = reportID(number)
-		return nil
-	}
-	var text string
-	if err := json.Unmarshal(raw, &text); err != nil {
-		return fmt.Errorf("id is neither number nor string: %w", err)
-	}
-	*id = reportID(text)
-	return nil
-}
-
-// projectReport reduces one raw hacktivity item to the common
-// projection. The item shape is verified against the live API: the id
-// is a number, the report link ships in attributes.url, and the fields
-// are severity_rating and total_awarded_amount. A malformed item is an
-// API contract break, not a skippable row: it fails the fetch loudly.
-func projectReport(item json.RawMessage) (Report, error) {
-	var parsed struct {
-		ID         reportID `json:"id"`
-		Attributes struct {
-			Title              *string  `json:"title"`
-			SeverityRating     *string  `json:"severity_rating"`
-			TotalAwardedAmount *float64 `json:"total_awarded_amount"`
-			DisclosedAt        *string  `json:"disclosed_at"`
-			URL                *string  `json:"url"`
-		} `json:"attributes"`
-	}
-	if err := json.Unmarshal(item, &parsed); err != nil {
-		return Report{}, fmt.Errorf("decoding item: %w", err)
-	}
-	report := Report{
-		Title:       parsed.Attributes.Title,
-		Severity:    parsed.Attributes.SeverityRating,
-		Awarded:     parsed.Attributes.TotalAwardedAmount,
-		DisclosedAt: parsed.Attributes.DisclosedAt,
-		URL:         reportLink(string(parsed.ID)),
-	}
-	if parsed.Attributes.URL != nil && *parsed.Attributes.URL != "" {
-		report.URL = *parsed.Attributes.URL
-	}
-	return report, nil
-}
-
-func reportLink(reportID string) string {
-	if reportID == "" {
-		return ""
-	}
-	return reportBaseURL + reportID
 }
 
 func decodeJSON(body []byte, out any) error {

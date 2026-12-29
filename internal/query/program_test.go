@@ -130,13 +130,12 @@ func TestProgramFromRowDecodesExtra(t *testing.T) {
 
 func TestROEFromRowDecodesSections(t *testing.T) {
 	row := store.ROERow{
-		Platform:       "h1",
-		Handle:         "alpha",
-		MetaJSON:       `{"handle":"alpha","platform":"h1"}`,
-		ScopeJSON:      `[{"asset_identifier":"example.com"}]`,
-		HacktivityJSON: `not-json`,
-		PolicyJSON:     strPtr("rules"),
-		FetchedAt:      "2026-12-10T00:00:00Z",
+		Platform:   "h1",
+		Handle:     "alpha",
+		MetaJSON:   `{"handle":"alpha","platform":"h1"}`,
+		ScopeJSON:  `[{"asset_identifier":"example.com"}]`,
+		PolicyJSON: strPtr("rules"),
+		FetchedAt:  "2026-12-10T00:00:00Z",
 	}
 	view, err := ROEFromRow(row, true)
 	if err != nil {
@@ -151,9 +150,6 @@ func TestROEFromRowDecodesSections(t *testing.T) {
 	scope, ok := view.Scope.([]any)
 	if !ok || len(scope) != 1 {
 		t.Fatalf("scope not decoded: %+v", view.Scope)
-	}
-	if view.Hacktivity != "not-json" {
-		t.Fatalf("malformed hacktivity must fall back to raw: %+v", view.Hacktivity)
 	}
 	if view.Policy == nil || *view.Policy != "rules" {
 		t.Fatalf("policy lost: %+v", view.Policy)

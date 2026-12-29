@@ -115,17 +115,49 @@ func (d *SharedDB) OldestProgramFetch(ctx context.Context, platform string) (str
 	return fetchedAt.String, nil
 }
 
+// dropLegacyROEColumns removes the retired hacktivity_json column from
+// pre-existing caches so new inserts match the current schema.
+func dropLegacyROEColumns(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(roe_cache)`)
+	if err != nil {
+		return fmt.Errorf("inspecting roe_cache: %w", err)
+	}
+	found := false
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, columnType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("inspecting roe_cache: %w", err)
+		}
+		if name == "hacktivity_json" {
+			found = true
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("inspecting roe_cache: %w", err)
+	}
+	if !found {
+		return nil
+	}
+	if _, err := db.ExecContext(ctx, `ALTER TABLE roe_cache DROP COLUMN hacktivity_json`); err != nil {
+		return fmt.Errorf("dropping legacy hacktivity column: %w", err)
+	}
+	return nil
+}
+
 // GetROE returns one cached ROE document, or sql.ErrNoRows.
 func (d *SharedDB) GetROE(ctx context.Context, platform, handle string) (ROERow, error) {
 	row := ROERow{}
 	var policy sql.NullString
 	err := d.db.QueryRowContext(ctx,
-		`SELECT platform, handle, meta_json, scope_json, hacktivity_json,
+		`SELECT platform, handle, meta_json, scope_json,
 		        policy_json, fetched_at
 		 FROM roe_cache WHERE platform = ? AND handle = ?`,
 		platform, handle).Scan(
 		&row.Platform, &row.Handle, &row.MetaJSON, &row.ScopeJSON,
-		&row.HacktivityJSON, &policy, &row.FetchedAt)
+		&policy, &row.FetchedAt)
 	if err != nil {
 		return ROERow{}, err
 	}
@@ -145,16 +177,15 @@ func (d *SharedDB) UpsertROE(ctx context.Context, row ROERow) error {
 	}
 	_, err := d.db.ExecContext(ctx,
 		`INSERT INTO roe_cache (platform, handle, meta_json, scope_json,
-		                        hacktivity_json, policy_json, fetched_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)
+		                        policy_json, fetched_at)
+		 VALUES (?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (platform, handle) DO UPDATE SET
 		   meta_json = excluded.meta_json,
 		   scope_json = excluded.scope_json,
-		   hacktivity_json = excluded.hacktivity_json,
 		   policy_json = excluded.policy_json,
 		   fetched_at = excluded.fetched_at`,
 		row.Platform, row.Handle, row.MetaJSON, row.ScopeJSON,
-		row.HacktivityJSON, policy, row.FetchedAt)
+		policy, row.FetchedAt)
 	return wrap("upsert roe", err)
 }
 

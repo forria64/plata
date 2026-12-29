@@ -56,6 +56,7 @@ var outputSchemas = map[string]json.RawMessage{
 			"checked_at": {"type": "string"},
 			"platforms": {"type": "array", "items": {"type": "object", "properties": {
 				"name": {"type": "string"},
+				"display_name": {"type": "string"},
 				"enabled": {"type": "boolean"},
 				"reachable": {"type": ["boolean", "null"]},
 				"authenticated": {"type": ["boolean", "null"]},
@@ -102,8 +103,7 @@ var outputSchemas = map[string]json.RawMessage{
 			"cached": {"type": "boolean"},
 			"meta": {"$ref": "#/$defs/program"},
 			"policy": {"type": ["string", "null"]},
-			"scope": {"type": ["array", "string", "null"]},
-			"hacktivity": {"type": ["array", "string", "null"]}
+			"scope": {"type": ["array", "string", "null"]}
 		},
 		"required": ["platform", "handle", "fetched_at", "cached", "meta"],
 		"$defs": {

@@ -84,8 +84,8 @@ all of them in its head at once, so it will actually use them.
 - `fetch_roe(platform, handle)`: the contract. One program's Rules
   of Engagement (ROE) as one document: program meta, the structured
   scope table (asset, type, bounty and submission eligibility, max
-  severity, instruction), the disclosed-report digest with awards
-  and links, and the policy text where the platform exposes one.
+  severity, instruction), and the policy text where the platform
+  exposes one.
   Read it before you touch anything. That is not advice; that is
   the entire difference between a hunt and an incident. Nobody ever
   thanked the researcher who tested an asset that left scope in
@@ -175,6 +175,24 @@ then show me the board. Whatever smells like easy money, pull
 its Rules of Engagement (ROE) and read me the scope table.
 ```
 
+## Terminal browser
+
+The same install also serves a read-only terminal browser over the
+same query service as the MCP tools:
+
+```
+plata tui                 # local terminal
+ssh -p 23235 localhost    # loopback SSH listener started by `plata`
+```
+
+The default `plata` process runs enabled services from config: MCP
+stdio plus the loopback SSH TUI. Set `[mcp] enabled` or `[tui]
+enabled` to choose what starts. The SSH listener has no SSH auth and
+is refused on non-loopback addresses; set `[tui] ssh_enabled = false`
+to turn it off. Theme mode is `[tui] theme` (`auto`, `light`, `dark`)
+and theme files live under `~/.config/plata/config/themes/` with
+operator overlays in `themes/<name>/*.toml`.
+
 First run writes the fully-commented default config to
 `~/.config/plata/config/default.toml`. Leave it alone or stack on
 it: any other `*.toml` next to it overlays in lexicographic order,
@@ -190,6 +208,7 @@ One cache database lives under `~/.local/share/plata/`, owner-only at
 | Path | Contents |
 |------|----------|
 | `plata.db` | platforms, programs, and the ROE cache (one shared database) |
+| `ssh_host_ed25519` | loopback SSH TUI host key, owner-only |
 
 ## Tuning
 
@@ -226,13 +245,16 @@ plata/
 ├── README.md            This document. You are reading it.
 ├── cmd/
 │   └── plata/
-│       ├── main.go      The ignition switch: paths, seeding, secrets, stdio.
+│       ├── main.go      The ignition switch: paths, seeding, services, stdio.
+│       ├── ssh.go       The loopback SSH TUI listener and host key handling.
 │       └── wiring.go    The composition root, and the only file that
 │                       knows which platforms exist.
 └── internal/
-    ├── config/          Paths, seeding, layered decode. Strangers fail loud.
+    ├── config/          Paths, seeding, layered decode, theme files.
     ├── platforms/       The contract, the registry, and one file per vendor.
-    ├── server/          Three tools, the cache, the render, the embedded doc.
+    ├── query/           Shared read service, cache, filtering, and views.
+    ├── server/          Three MCP tools, schemas, and the embedded doc.
+    ├── tui/             Bubble Tea terminal browser and theming.
     └── store/           One shared SQLite cache database.
 ```
 

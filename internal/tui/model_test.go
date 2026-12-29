@@ -144,8 +144,11 @@ func TestFlowPlatformsProgramsROE(t *testing.T) {
 		t.Fatalf("roe state wrong: %+v", app.roe)
 	}
 	if view := app.View().Content; !strings.Contains(view, "Policy:") ||
-		!strings.Contains(view, "Program:") || !strings.Contains(view, "Alpha Labs") {
+		!strings.Contains(view, "Scope:") {
 		t.Fatalf("roe view missing detail: %s", view)
+	}
+	if view := app.View().Content; strings.Contains(view, "Program:") {
+		t.Fatalf("roe view must not repeat program section: %s", view)
 	}
 }
 

@@ -406,16 +406,7 @@ func (m *App) roeLines() []string {
 		return []string{"no ROE loaded"}
 	}
 	view := m.roe.data
-	metaHandle := sanitizeText(view.Meta.Handle)
-	metaName := sanitizeText(stringValue(view.Meta.Name))
-	metaState := sanitizeText(stringValue(view.Meta.SubmissionState))
-	metaCurrency := sanitizeText(stringValue(view.Meta.Currency))
 	lines := []string{
-		m.theme.bold(m.theme.accent, "Program:"),
-		truncateDisplay(fmt.Sprintf("  %s  %s", metaHandle, metaName), m.width),
-		truncateDisplay(fmt.Sprintf("  state: %s  bounty: %t  currency: %s",
-			metaState, view.Meta.OffersBounties, metaCurrency), m.width),
-		"",
 		m.theme.bold(m.theme.accent, "Scope:"),
 		"",
 	}
